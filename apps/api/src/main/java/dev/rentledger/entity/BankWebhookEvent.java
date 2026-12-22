@@ -1,0 +1,61 @@
+package dev.rentledger.entity;
+
+import jakarta.persistence.*;
+import java.time.Instant;
+import java.util.UUID;
+
+@Entity
+@Table(name = "bank_webhook_events", indexes = {
+        @Index(name = "idx_webhook_external_tx", columnList = "external_tx_id", unique = true)
+})
+public class BankWebhookEvent {
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(name = "external_tx_id", nullable = false, unique = true)
+    private String externalTxId;
+
+    @Column(name = "bank_code", nullable = false)
+    private String bankCode;
+
+    @Column(name = "amount_vnd", nullable = false)
+    private long amountVnd;
+
+    @Column(name = "raw_memo", nullable = false)
+    private String rawMemo;
+
+    @Column(name = "extracted_ref_code")
+    private String extractedRefCode;
+
+    @Column(name = "matched_invoice_id")
+    private UUID matchedInvoiceId;
+
+    @Column(name = "outcome", nullable = false)
+    private String outcome; // RECONCILED_FULL | RECONCILED_PARTIAL | RECONCILED_OVERPAID | UNMATCHED
+
+    @Column(name = "overpayment_vnd", nullable = false)
+    private long overpaymentVnd = 0L;
+
+    @Column(name = "received_at", nullable = false)
+    private Instant receivedAt = Instant.now();
+
+    public UUID getId() { return id; }
+    public String getExternalTxId() { return externalTxId; }
+    public void setExternalTxId(String externalTxId) { this.externalTxId = externalTxId; }
+    public String getBankCode() { return bankCode; }
+    public void setBankCode(String bankCode) { this.bankCode = bankCode; }
+    public long getAmountVnd() { return amountVnd; }
+    public void setAmountVnd(long amountVnd) { this.amountVnd = amountVnd; }
+    public String getRawMemo() { return rawMemo; }
+    public void setRawMemo(String rawMemo) { this.rawMemo = rawMemo; }
+    public String getExtractedRefCode() { return extractedRefCode; }
+    public void setExtractedRefCode(String extractedRefCode) { this.extractedRefCode = extractedRefCode; }
+    public UUID getMatchedInvoiceId() { return matchedInvoiceId; }
+    public void setMatchedInvoiceId(UUID matchedInvoiceId) { this.matchedInvoiceId = matchedInvoiceId; }
+    public String getOutcome() { return outcome; }
+    public void setOutcome(String outcome) { this.outcome = outcome; }
+    public long getOverpaymentVnd() { return overpaymentVnd; }
+    public void setOverpaymentVnd(long overpaymentVnd) { this.overpaymentVnd = overpaymentVnd; }
+    public Instant getReceivedAt() { return receivedAt; }
+}

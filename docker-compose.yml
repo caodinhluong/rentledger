@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: rentledger-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rentledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rentledger_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-rentledger}
+    ports:
+      - "${POSTGRES_PORT:-5436}:5432"
+    volumes:
+      - rentledger_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rentledger} -d ${POSTGRES_DB:-rentledger}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: rentledger-redis
+    ports:
+      - "${REDIS_PORT:-6382}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: rentledger-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8081
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-rentledger}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-rentledger}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-rentledger_dev}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      RENTLEDGER_WEBHOOK_SECRET: ${WEBHOOK_HMAC_SECRET:-rentledger-dev-webhook-secret}
+      RENTLEDGER_AUTO_SEED: "true"
+    ports:
+      - "${API_PORT:-8081}:8081"
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8081}
+    container_name: rentledger-web
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-5174}:80"
+
+volumes:
+  rentledger_pgdata:

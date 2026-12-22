@@ -1,0 +1,27 @@
+server:
+  port: ${SERVER_PORT:8081}
+
+spring:
+  application:
+    name: rentledger-api
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5436/rentledger}
+    username: ${SPRING_DATASOURCE_USERNAME:rentledger}
+    password: ${SPRING_DATASOURCE_PASSWORD:rentledger_dev}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+springdoc:
+  swagger-ui:
+    path: /docs
+  api-docs:
+    path: /openapi.json
+
+rentledger:
+  webhook-secret: ${RENTLEDGER_WEBHOOK_SECRET:rentledger-dev-webhook-secret}
+  auto-seed: ${RENTLEDGER_AUTO_SEED:true}

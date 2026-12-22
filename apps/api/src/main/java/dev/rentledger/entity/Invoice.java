@@ -1,0 +1,127 @@
+package dev.rentledger.entity;
+
+import jakarta.persistence.*;
+import java.time.Instant;
+import java.util.UUID;
+
+@Entity
+@Table(name = "invoices", indexes = {
+        @Index(name = "idx_invoices_ref_code", columnList = "reference_code", unique = true),
+        @Index(name = "idx_invoices_building_period", columnList = "building_id, billing_period")
+})
+public class Invoice {
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(name = "building_id", nullable = false)
+    private UUID buildingId;
+
+    @Column(name = "lease_id", nullable = false)
+    private UUID leaseId;
+
+    @Column(name = "unit_code", nullable = false)
+    private String unitCode;
+
+    @Column(name = "tenant_name", nullable = false)
+    private String tenantName;
+
+    @Column(name = "billing_period", nullable = false)
+    private String billingPeriod; // YYYY-MM
+
+    @Column(name = "reference_code", nullable = false, unique = true)
+    private String referenceCode; // e.g. RL202612P302A4F1
+
+    @Column(name = "days_occupied", nullable = false)
+    private int daysOccupied = 30;
+
+    @Column(name = "days_in_month", nullable = false)
+    private int daysInMonth = 30;
+
+    @Column(name = "rent_amount_vnd", nullable = false)
+    private long rentAmountVnd;
+
+    @Column(name = "elec_kwh", nullable = false)
+    private int elecKwh;
+
+    @Column(name = "elec_amount_vnd", nullable = false)
+    private long elecAmountVnd;
+
+    @Column(name = "elec_breakdown_json", columnDefinition = "TEXT", nullable = false)
+    private String elecBreakdownJson = "[]";
+
+    @Column(name = "water_m3", nullable = false)
+    private int waterM3;
+
+    @Column(name = "water_amount_vnd", nullable = false)
+    private long waterAmountVnd;
+
+    @Column(name = "service_fee_vnd", nullable = false)
+    private long serviceFeeVnd;
+
+    @Column(name = "total_amount_vnd", nullable = false)
+    private long totalAmountVnd;
+
+    @Column(name = "paid_amount_vnd", nullable = false)
+    private long paidAmountVnd = 0L;
+
+    @Column(nullable = false)
+    private String status = "UNPAID"; // UNPAID | PARTIALLY_PAID | PAID
+
+    @Column(name = "vietqr_payload", columnDefinition = "TEXT", nullable = false)
+    private String vietqrPayload;
+
+    @Column(name = "issued_at", nullable = false)
+    private Instant issuedAt = Instant.now();
+
+    @Column(name = "paid_at")
+    private Instant paidAt;
+
+    public long getAmountDueVnd() {
+        return Math.max(0L, totalAmountVnd - paidAmountVnd);
+    }
+
+    public UUID getId() { return id; }
+    public UUID getBuildingId() { return buildingId; }
+    public void setBuildingId(UUID buildingId) { this.buildingId = buildingId; }
+    public UUID getLeaseId() { return leaseId; }
+    public void setLeaseId(UUID leaseId) { this.leaseId = leaseId; }
+    public String getUnitCode() { return unitCode; }
+    public void setUnitCode(String unitCode) { this.unitCode = unitCode; }
+    public String getTenantName() { return tenantName; }
+    public void setTenantName(String tenantName) { this.tenantName = tenantName; }
+    public String getBillingPeriod() { return billingPeriod; }
+    public void setBillingPeriod(String billingPeriod) { this.billingPeriod = billingPeriod; }
+    public String getReferenceCode() { return referenceCode; }
+    public void setReferenceCode(String referenceCode) { this.referenceCode = referenceCode; }
+    public int getDaysOccupied() { return daysOccupied; }
+    public void setDaysOccupied(int daysOccupied) { this.daysOccupied = daysOccupied; }
+    public int getDaysInMonth() { return daysInMonth; }
+    public void setDaysInMonth(int daysInMonth) { this.daysInMonth = daysInMonth; }
+    public long getRentAmountVnd() { return rentAmountVnd; }
+    public void setRentAmountVnd(long rentAmountVnd) { this.rentAmountVnd = rentAmountVnd; }
+    public int getElecKwh() { return elecKwh; }
+    public void setElecKwh(int elecKwh) { this.elecKwh = elecKwh; }
+    public long getElecAmountVnd() { return elecAmountVnd; }
+    public void setElecAmountVnd(long elecAmountVnd) { this.elecAmountVnd = elecAmountVnd; }
+    public String getElecBreakdownJson() { return elecBreakdownJson; }
+    public void setElecBreakdownJson(String elecBreakdownJson) { this.elecBreakdownJson = elecBreakdownJson; }
+    public int getWaterM3() { return waterM3; }
+    public void setWaterM3(int waterM3) { this.waterM3 = waterM3; }
+    public long getWaterAmountVnd() { return waterAmountVnd; }
+    public void setWaterAmountVnd(long waterAmountVnd) { this.waterAmountVnd = waterAmountVnd; }
+    public long getServiceFeeVnd() { return serviceFeeVnd; }
+    public void setServiceFeeVnd(long serviceFeeVnd) { this.serviceFeeVnd = serviceFeeVnd; }
+    public long getTotalAmountVnd() { return totalAmountVnd; }
+    public void setTotalAmountVnd(long totalAmountVnd) { this.totalAmountVnd = totalAmountVnd; }
+    public long getPaidAmountVnd() { return paidAmountVnd; }
+    public void setPaidAmountVnd(long paidAmountVnd) { this.paidAmountVnd = paidAmountVnd; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+    public String getVietqrPayload() { return vietqrPayload; }
+    public void setVietqrPayload(String vietqrPayload) { this.vietqrPayload = vietqrPayload; }
+    public Instant getIssuedAt() { return issuedAt; }
+    public void setIssuedAt(Instant issuedAt) { this.issuedAt = issuedAt; }
+    public Instant getPaidAt() { return paidAt; }
+    public void setPaidAt(Instant paidAt) { this.paidAt = paidAt; }
+}
