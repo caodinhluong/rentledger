@@ -24,4 +24,5 @@ springdoc:
 
 rentledger:
   webhook-secret: ${RENTLEDGER_WEBHOOK_SECRET:rentledger-dev-webhook-secret}
+  jwt-secret: ${RENTLEDGER_JWT_SECRET:rentledger-dev-jwt-secret-change-me}
   auto-seed: ${RENTLEDGER_AUTO_SEED:true}

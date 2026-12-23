@@ -17,8 +17,10 @@ public class LedgerService {
     public static final String ACC_CASH = "1100";
     public static final String ACC_AR = "1200";
     public static final String ACC_TENANT_CREDIT = "2100";
+    public static final String ACC_SECURITY_DEPOSIT = "2200";
     public static final String ACC_RENT_REVENUE = "4100";
     public static final String ACC_UTILITY_REVENUE = "4200";
+    public static final String ACC_FEE_REVENUE = "4300";
 
     public record AccountBalance(String accountCode, String accountName, long totalDebits, long totalCredits, long netBalance) {}
     public record TrialBalance(List<AccountBalance> accounts, long totalDebits, long totalCredits, boolean balanced) {}
@@ -29,7 +31,7 @@ public class LedgerService {
         this.journalRepo = journalRepo;
     }
 
-    public JournalEntry postBalanced(JournalEntry entry) {
+    public static void assertBalanced(JournalEntry entry) {
         long debits = entry.getLines().stream().mapToLong(JournalLine::getDebitVnd).sum();
         long credits = entry.getLines().stream().mapToLong(JournalLine::getCreditVnd).sum();
         if (debits <= 0 || debits != credits) {
@@ -37,6 +39,10 @@ public class LedgerService {
                     "Unbalanced double-entry journal posting rejected: debits=" + debits + " credits=" + credits
             );
         }
+    }
+
+    public JournalEntry postBalanced(JournalEntry entry) {
+        assertBalanced(entry);
         return journalRepo.save(entry);
     }
 

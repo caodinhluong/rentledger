@@ -29,6 +29,9 @@ public class UnitLease {
     @Column(name = "monthly_rent_vnd", nullable = false)
     private long monthlyRentVnd;
 
+    @Column(name = "security_deposit_vnd", nullable = false)
+    private long securityDepositVnd = 0L; // Tracked under Account 2200 Liability
+
     @Column(name = "last_elec_meter", nullable = false)
     private int lastElecMeter = 0;
 
@@ -36,10 +39,16 @@ public class UnitLease {
     private int lastWaterMeter = 0;
 
     @Column(name = "credit_balance_vnd", nullable = false)
-    private long creditBalanceVnd = 0L; // Accumulated overpayment credit
+    private long creditBalanceVnd = 0L; // Tracked under Account 2100 Liability
 
     @Column(nullable = false)
     private boolean active = true;
+
+    @Column(nullable = false)
+    private String status = "ACTIVE"; // ACTIVE | SETTLED
+
+    @Column(name = "settled_at")
+    private Instant settledAt;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
@@ -57,6 +66,8 @@ public class UnitLease {
     public void setOccupants(int occupants) { this.occupants = occupants; }
     public long getMonthlyRentVnd() { return monthlyRentVnd; }
     public void setMonthlyRentVnd(long monthlyRentVnd) { this.monthlyRentVnd = monthlyRentVnd; }
+    public long getSecurityDepositVnd() { return securityDepositVnd; }
+    public void setSecurityDepositVnd(long securityDepositVnd) { this.securityDepositVnd = securityDepositVnd; }
     public int getLastElecMeter() { return lastElecMeter; }
     public void setLastElecMeter(int lastElecMeter) { this.lastElecMeter = lastElecMeter; }
     public int getLastWaterMeter() { return lastWaterMeter; }
@@ -65,5 +76,9 @@ public class UnitLease {
     public void setCreditBalanceVnd(long creditBalanceVnd) { this.creditBalanceVnd = creditBalanceVnd; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+    public Instant getSettledAt() { return settledAt; }
+    public void setSettledAt(Instant settledAt) { this.settledAt = settledAt; }
     public Instant getCreatedAt() { return createdAt; }
 }

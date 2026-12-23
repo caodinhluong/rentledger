@@ -32,10 +32,16 @@ public class BankWebhookEvent {
     private UUID matchedInvoiceId;
 
     @Column(name = "outcome", nullable = false)
-    private String outcome; // RECONCILED_FULL | RECONCILED_PARTIAL | RECONCILED_OVERPAID | UNMATCHED
+    private String outcome; // RECONCILED_FULL | RECONCILED_PARTIAL | RECONCILED_OVERPAID | MANUALLY_RECONCILED | UNMATCHED
 
     @Column(name = "overpayment_vnd", nullable = false)
     private long overpaymentVnd = 0L;
+
+    @Column(name = "manually_matched_by")
+    private String manuallyMatchedBy;
+
+    @Column(name = "matched_at")
+    private Instant matchedAt;
 
     @Column(name = "received_at", nullable = false)
     private Instant receivedAt = Instant.now();
@@ -57,5 +63,9 @@ public class BankWebhookEvent {
     public void setOutcome(String outcome) { this.outcome = outcome; }
     public long getOverpaymentVnd() { return overpaymentVnd; }
     public void setOverpaymentVnd(long overpaymentVnd) { this.overpaymentVnd = overpaymentVnd; }
+    public String getManuallyMatchedBy() { return manuallyMatchedBy; }
+    public void setManuallyMatchedBy(String manuallyMatchedBy) { this.manuallyMatchedBy = manuallyMatchedBy; }
+    public Instant getMatchedAt() { return matchedAt; }
+    public void setMatchedAt(Instant matchedAt) { this.matchedAt = matchedAt; }
     public Instant getReceivedAt() { return receivedAt; }
 }

@@ -10,6 +10,7 @@ import java.util.List;
  * - Official EVN 6-tier progressive electricity tariff (with BigDecimal precision)
  * - Optional flat boarding-house electricity tariff
  * - Mid-month occupancy proration rounded to nearest 1,000 VND
+ * - Overdue late-fee calculation (1%/day capped at 10%, min 50,000 VND)
  * - Per-head shared building service allocation
  */
 public final class BillingEngine {
@@ -66,10 +67,24 @@ public final class BillingEngine {
                 .multiply(BigDecimal.valueOf(daysOccupied))
                 .divide(BigDecimal.valueOf(daysInMonth), 4, RoundingMode.HALF_UP);
 
-        // Round to nearest 1,000 VND for clean Vietnamese cash/bank transfer amounts
         return exact.divide(BigDecimal.valueOf(1000), 0, RoundingMode.HALF_UP)
                 .multiply(BigDecimal.valueOf(1000))
                 .longValueExact();
+    }
+
+    /**
+     * Computes overdue late fee: 1% per overdue day capped at 10%, rounded to nearest 1,000 VND, min 50,000 VND.
+     */
+    public static long computeLateFeeVnd(long amountDueVnd, int daysOverdue) {
+        if (amountDueVnd <= 0 || daysOverdue <= 0) return 0L;
+        int cappedDays = Math.min(10, daysOverdue);
+        BigDecimal pct = BigDecimal.valueOf(cappedDays).divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
+        long raw = BigDecimal.valueOf(amountDueVnd)
+                .multiply(pct)
+                .divide(BigDecimal.valueOf(1000), 0, RoundingMode.HALF_UP)
+                .multiply(BigDecimal.valueOf(1000))
+                .longValueExact();
+        return Math.max(50_000L, raw);
     }
 
     public static InvoiceCalculation calculateMonthlyBill(
@@ -91,7 +106,6 @@ public final class BillingEngine {
         if (useEvnProgressive) {
             elecTiers = computeEvnProgressive(electricityKwh);
             elecTotal = elecTiers.stream().mapToLong(TierBreakdown::subtotalVnd).sum();
-            // Round progressive EVN total to nearest 1,000 VND
             elecTotal = Math.round(elecTotal / 1000.0) * 1000L;
         } else {
             int safeKwh = Math.max(0, electricityKwh);

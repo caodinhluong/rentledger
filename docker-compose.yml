@@ -45,6 +45,7 @@ services:
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
       RENTLEDGER_WEBHOOK_SECRET: ${WEBHOOK_HMAC_SECRET:-rentledger-dev-webhook-secret}
+      RENTLEDGER_JWT_SECRET: ${JWT_SECRET:-rentledger-dev-jwt-secret-change-me}
       RENTLEDGER_AUTO_SEED: "true"
     ports:
       - "${API_PORT:-8081}:8081"

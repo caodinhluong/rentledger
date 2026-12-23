@@ -41,6 +41,12 @@ public class Invoice {
     @Column(name = "rent_amount_vnd", nullable = false)
     private long rentAmountVnd;
 
+    @Column(name = "prev_elec_meter", nullable = false)
+    private int prevElecMeter = 0;
+
+    @Column(name = "prev_water_meter", nullable = false)
+    private int prevWaterMeter = 0;
+
     @Column(name = "elec_kwh", nullable = false)
     private int elecKwh;
 
@@ -59,6 +65,12 @@ public class Invoice {
     @Column(name = "service_fee_vnd", nullable = false)
     private long serviceFeeVnd;
 
+    @Column(name = "late_fee_vnd", nullable = false)
+    private long lateFeeVnd = 0L;
+
+    @Column(name = "credit_applied_vnd", nullable = false)
+    private long creditAppliedVnd = 0L;
+
     @Column(name = "total_amount_vnd", nullable = false)
     private long totalAmountVnd;
 
@@ -66,7 +78,7 @@ public class Invoice {
     private long paidAmountVnd = 0L;
 
     @Column(nullable = false)
-    private String status = "UNPAID"; // UNPAID | PARTIALLY_PAID | PAID
+    private String status = "UNPAID"; // UNPAID | PARTIALLY_PAID | PAID | VOIDED
 
     @Column(name = "vietqr_payload", columnDefinition = "TEXT", nullable = false)
     private String vietqrPayload;
@@ -77,7 +89,14 @@ public class Invoice {
     @Column(name = "paid_at")
     private Instant paidAt;
 
+    @Column(name = "voided_at")
+    private Instant voidedAt;
+
+    @Column(name = "void_reason")
+    private String voidReason;
+
     public long getAmountDueVnd() {
+        if ("VOIDED".equals(status)) return 0L;
         return Math.max(0L, totalAmountVnd - paidAmountVnd);
     }
 
@@ -100,6 +119,10 @@ public class Invoice {
     public void setDaysInMonth(int daysInMonth) { this.daysInMonth = daysInMonth; }
     public long getRentAmountVnd() { return rentAmountVnd; }
     public void setRentAmountVnd(long rentAmountVnd) { this.rentAmountVnd = rentAmountVnd; }
+    public int getPrevElecMeter() { return prevElecMeter; }
+    public void setPrevElecMeter(int prevElecMeter) { this.prevElecMeter = prevElecMeter; }
+    public int getPrevWaterMeter() { return prevWaterMeter; }
+    public void setPrevWaterMeter(int prevWaterMeter) { this.prevWaterMeter = prevWaterMeter; }
     public int getElecKwh() { return elecKwh; }
     public void setElecKwh(int elecKwh) { this.elecKwh = elecKwh; }
     public long getElecAmountVnd() { return elecAmountVnd; }
@@ -112,6 +135,10 @@ public class Invoice {
     public void setWaterAmountVnd(long waterAmountVnd) { this.waterAmountVnd = waterAmountVnd; }
     public long getServiceFeeVnd() { return serviceFeeVnd; }
     public void setServiceFeeVnd(long serviceFeeVnd) { this.serviceFeeVnd = serviceFeeVnd; }
+    public long getLateFeeVnd() { return lateFeeVnd; }
+    public void setLateFeeVnd(long lateFeeVnd) { this.lateFeeVnd = lateFeeVnd; }
+    public long getCreditAppliedVnd() { return creditAppliedVnd; }
+    public void setCreditAppliedVnd(long creditAppliedVnd) { this.creditAppliedVnd = creditAppliedVnd; }
     public long getTotalAmountVnd() { return totalAmountVnd; }
     public void setTotalAmountVnd(long totalAmountVnd) { this.totalAmountVnd = totalAmountVnd; }
     public long getPaidAmountVnd() { return paidAmountVnd; }
@@ -124,4 +151,8 @@ public class Invoice {
     public void setIssuedAt(Instant issuedAt) { this.issuedAt = issuedAt; }
     public Instant getPaidAt() { return paidAt; }
     public void setPaidAt(Instant paidAt) { this.paidAt = paidAt; }
+    public Instant getVoidedAt() { return voidedAt; }
+    public void setVoidedAt(Instant voidedAt) { this.voidedAt = voidedAt; }
+    public String getVoidReason() { return voidReason; }
+    public void setVoidReason(String voidReason) { this.voidReason = voidReason; }
 }
