@@ -34,7 +34,7 @@ public class RentLedgerController {
     public record VoidInvoiceRequest(@Size(max = 500) String reason) {}
     public record LateFeeRequest(@Positive @Max(1_000_000_000L) Long customFeeVnd) {}
     public record ManualMatchRequest(@NotNull UUID invoiceId) {}
-    public record ReturnTransferRequest(@NotBlank @Size(max = 500) String reason) {}
+    public record ReasonRequest(@NotBlank @Size(max = 500) String reason) {}
     public record RepayCreditRequest(@NotNull @Positive @Max(100_000_000_000L) Long amountVnd, @Size(max = 500) String note) {}
     public record SettleDepositRequest(@PositiveOrZero @Max(100_000_000_000L) long damageFeeVnd, @Size(max = 500) String note) {}
 
@@ -86,7 +86,7 @@ public class RentLedgerController {
     @GetMapping("/health")
     public Map<String, Object> health() {
         buildingRepo.count(); // fails without the database
-        return Map.of("status", "ok", "version", "2.2.0", "service", "rentledger-api", "demo", props.isDemo());
+        return Map.of("status", "ok", "version", "2.3.0", "service", "rentledger-api", "demo", props.isDemo());
     }
 
     @GetMapping("/v1/buildings")
@@ -282,8 +282,20 @@ public class RentLedgerController {
 
     @PostMapping("/v1/webhooks/{id}/return")
     @RequireRole("LANDLORD")
-    public Map<String, Object> returnTransfer(@PathVariable UUID id, @Valid @RequestBody ReturnTransferRequest req, HttpServletRequest request) {
+    public Map<String, Object> returnTransfer(@PathVariable UUID id, @Valid @RequestBody ReasonRequest req, HttpServletRequest request) {
         return Map.of("event", reconciliationService.returnUnmatchedTransfer(id, req.reason(), principal(request).email()));
+    }
+
+    @PostMapping("/v1/webhooks/{id}/undo-match")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> undoMatch(@PathVariable UUID id, @Valid @RequestBody ReasonRequest req, HttpServletRequest request) {
+        return Map.of("event", reconciliationService.undoMatch(id, req.reason(), principal(request).email()));
+    }
+
+    @GetMapping("/v1/invoices/{id}/transfers")
+    @RequireRole("ACCOUNTANT")
+    public Map<String, Object> transfersOfInvoice(@PathVariable UUID id) {
+        return Map.of("events", reconciliationService.transfersOf(id));
     }
 
     /**

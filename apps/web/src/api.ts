@@ -31,19 +31,24 @@ export interface AuthTokens {
 
 const ACCESS_KEY = 'rentledger_access_token';
 const REFRESH_KEY = 'rentledger_refresh_token';
+/** Whose tokens these are. All tabs share them, and another tab may belong to somebody else. */
+const USER_KEY = 'rentledger_user';
 
 export const tokenStore = {
   getAccess: () => (typeof window !== 'undefined' ? localStorage.getItem(ACCESS_KEY) : null),
   getRefresh: () => (typeof window !== 'undefined' ? localStorage.getItem(REFRESH_KEY) : null),
-  set: (access: string, refresh: string) => {
+  getUser: () => (typeof window !== 'undefined' ? localStorage.getItem(USER_KEY) : null),
+  set: (tokens: AuthTokens) => {
     if (typeof window === 'undefined') return;
-    localStorage.setItem(ACCESS_KEY, access);
-    localStorage.setItem(REFRESH_KEY, refresh);
+    localStorage.setItem(ACCESS_KEY, tokens.accessToken);
+    localStorage.setItem(REFRESH_KEY, tokens.refreshToken);
+    localStorage.setItem(USER_KEY, tokens.user.id);
   },
   clear: () => {
     if (typeof window === 'undefined') return;
     localStorage.removeItem(ACCESS_KEY);
     localStorage.removeItem(REFRESH_KEY);
+    localStorage.removeItem(USER_KEY);
   },
 };
 
@@ -181,6 +186,18 @@ export interface Invitation {
   expiresAt: string;
 }
 
+export interface AccountItem {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  unitCode: string | null;
+  /** False: this person cannot sign in. */
+  open: boolean;
+  /** Stays as it is. */
+  demo: boolean;
+}
+
 export interface BuildingPayload {
   name: string;
   address: string;
@@ -259,8 +276,39 @@ export interface DepositSettlementResult {
   remainingBalanceOwedByTenantVnd: number;
 }
 
+let tellSessionEnd = () => {};
+/** Runs when the server says that the session is over, not when it cannot be reached. */
+export function onSessionEnd(listener: () => void) {
+  tellSessionEnd = listener;
+}
+
+/** False when the session is over. Another request or another tab may be faster, or sign out or in, while this is on its way. */
+async function renew(refused: string | null, owner: string | null): Promise<boolean> {
+  const unchanged = () => tokenStore.getAccess() === refused;
+  const refreshToken = tokenStore.getRefresh();
+  if (unchanged() && refreshToken) {
+    const res = await fetch(`${API_BASE}/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    });
+    if (res.status >= 500) throw new Error('RentLedger cannot be reached. Please try again in a moment');
+    const tokens = res.ok ? ((await res.json()) as AuthTokens) : null;
+    if (unchanged()) {
+      if (tokens) tokenStore.set(tokens);
+      else tokenStore.clear();
+    }
+  }
+  // Never repeat the request of one person as another
+  if (tokenStore.getAccess() && tokenStore.getUser() === owner) return true;
+  tellSessionEnd();
+  return false;
+}
+let renewing: Promise<boolean> | null = null;
+
 async function send(path: string, init?: RequestInit, retryRefresh = true): Promise<Response> {
   const token = tokenStore.getAccess();
+  const owner = tokenStore.getUser();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((init?.headers as Record<string, string>) || {}),
@@ -271,22 +319,9 @@ async function send(path: string, init?: RequestInit, retryRefresh = true): Prom
 
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
 
-  if (res.status === 401 && retryRefresh && tokenStore.getRefresh()) {
-    try {
-      const ref = await fetch(`${API_BASE}/v1/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: tokenStore.getRefresh() }),
-      });
-      if (ref.ok) {
-        const refreshed = (await ref.json()) as AuthTokens;
-        tokenStore.set(refreshed.accessToken, refreshed.refreshToken);
-        return send(path, init, false);
-      }
-      tokenStore.clear();
-    } catch {
-      tokenStore.clear();
-    }
+  if (res.status === 401 && retryRefresh) {
+    renewing ??= renew(token, owner).finally(() => (renewing = null));
+    if (await renewing) return send(path, init, false);
   }
 
   if (!res.ok) {
@@ -309,6 +344,15 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ name, email, password, inviteCode }) },
       false,
     ),
+  /** With the refresh token, so that it also works after the access token has expired. */
+  logout: (refreshToken: string) =>
+    send('/v1/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }), keepalive: true }, false),
+  logoutEverywhere: () => send('/v1/auth/logout-everywhere', { method: 'POST' }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    req<AuthTokens>('/v1/auth/password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }),
+  accounts: () => req<{ accounts: AccountItem[] }>('/v1/accounts'),
+  setAccess: (id: string, open: boolean) =>
+    req<{ account: AccountItem }>(`/v1/accounts/${id}/${open ? 'reopen' : 'close'}`, { method: 'POST' }),
   redeem: (inviteCode: string) =>
     req<{ user: AuthUser }>('/v1/auth/redeem', { method: 'POST', body: JSON.stringify({ inviteCode }) }),
   invite: (role: 'TENANT' | 'ACCOUNTANT', leaseId: string | null) =>
@@ -353,6 +397,9 @@ export const api = {
     }),
   returnTransfer: (eventId: string, reason: string) =>
     req<{ event: BankWebhookItem }>(`/v1/webhooks/${eventId}/return`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  transfersOfInvoice: (invoiceId: string) => req<{ events: BankWebhookItem[] }>(`/v1/invoices/${invoiceId}/transfers`),
+  undoMatch: (eventId: string, reason: string) =>
+    req<{ event: BankWebhookItem }>(`/v1/webhooks/${eventId}/undo-match`, { method: 'POST', body: JSON.stringify({ reason }) }),
   manualMatchWebhook: (eventId: string, invoiceId: string) =>
     req<ReconciliationResult>(`/v1/webhooks/${eventId}/manual-match`, {
       method: 'POST',

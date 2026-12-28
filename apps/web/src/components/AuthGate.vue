@@ -3,7 +3,7 @@ import { ref } from 'vue';
 import { KeyRound, Landmark, ShieldCheck, UserPlus } from 'lucide-vue-next';
 import { api, tokenStore, type AuthUser } from '../api';
 
-defineProps<{ demo: boolean }>();
+defineProps<{ demo: boolean; notice?: string }>();
 const emit = defineEmits<{ authenticated: [user: AuthUser] }>();
 
 const mode = ref<'login' | 'register'>('login');
@@ -43,7 +43,7 @@ async function loginDemo(demoEmail: string) {
   error.value = '';
   try {
     const res = await api.login(demoEmail, 'rentledger123');
-    tokenStore.set(res.accessToken, res.refreshToken);
+    tokenStore.set(res);
     emit('authenticated', res.user);
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Demo login failed';
@@ -60,7 +60,7 @@ async function handleSubmit() {
       mode.value === 'login'
         ? await api.login(email.value, password.value)
         : await api.register(name.value, email.value, password.value, inviteCode.value);
-    tokenStore.set(res.accessToken, res.refreshToken);
+    tokenStore.set(res);
     emit('authenticated', res.user);
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Authentication failed';
@@ -84,7 +84,7 @@ async function handleSubmit() {
               <div class="flex items-center gap-2">
                 <span class="text-lg font-bold text-white">RentLedger</span>
                 <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                  v2.2
+                  v2.3
                 </span>
               </div>
               <p class="text-[11px] text-slate-400">
@@ -144,6 +144,9 @@ async function handleSubmit() {
           </button>
         </div>
 
+        <div v-if="notice && !error" role="status" data-testid="sign-in-notice" class="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+          {{ notice }}
+        </div>
         <div
           v-if="error"
           role="alert"

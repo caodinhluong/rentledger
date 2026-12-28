@@ -1,10 +1,6 @@
 package dev.rentledger.security;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
-import java.util.HexFormat;
 
 /** 80 random bits, written so that somebody can type them from a message. */
 final class InvitationCode {
@@ -25,12 +21,6 @@ final class InvitationCode {
     }
 
     static String hash(String code) {
-        String clean = code.toUpperCase().replaceAll("[^0-9A-Z]", "");
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(clean.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
+        return AuthCrypto.sha256(code.toUpperCase().replaceAll("[^0-9A-Z]", ""));
     }
 }

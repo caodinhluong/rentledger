@@ -17,6 +17,8 @@ public interface BankWebhookEventRepository extends JpaRepository<BankWebhookEve
 
     List<BankWebhookEvent> findByOutcomeOrderByReceivedAtDesc(String outcome);
 
+    List<BankWebhookEvent> findByMatchedInvoiceIdOrderByReceivedAtDesc(UUID invoiceId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT e FROM BankWebhookEvent e WHERE e.id = :id")
     Optional<BankWebhookEvent> findByIdForUpdate(@Param("id") UUID id);

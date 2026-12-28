@@ -103,6 +103,105 @@ class MoneyTrailIT extends ApiTestSupport {
         assertSound(landlord, guessed, right);
     }
 
+    private Reply undo(String staff, String event) {
+        return post("/v1/webhooks/" + event + "/undo-match", staff, Map.of("reason", "other tenant"));
+    }
+
+    private JsonNode invoice(String staff, String id) {
+        return get("/v1/invoices/" + id, staff).body().get("invoice");
+    }
+
+    @Test
+    void aMatchCanBeUndoneAndTheMoneyWaitsAgain() {
+        String landlord = login("landlord");
+        String first = unique("ACC");
+        String guessed = newBuilding(landlord, first);
+        String right = newBuilding(landlord, unique("ACC"));
+        String lease = leaseIn(landlord, right, 0);
+        JsonNode wrong = newInvoice(landlord, lease, "2027-01");
+        String id = wrong.get("id").asText();
+        transfer(unique("PART"), 50_000L, wrong.get("referenceCode").asText());
+        String event = waiting(first, 4_000_000L);
+        assertThat(undo(landlord, event).status()).as("not matched yet").isEqualTo(409);
+        post("/v1/webhooks/" + event + "/manual-match", landlord, Map.of("invoiceId", id));
+        assertThat(invoice(landlord, id).get("status").asText()).isEqualTo("PAID");
+        assertThat(get("/v1/invoices/" + id + "/transfers", landlord).body().get("events")).hasSize(2);
+        assertThat(get("/v1/invoices/" + id + "/transfers", login("tenant")).status()).isEqualTo(403);
+
+        assertThat(undo(login("accountant"), event).status()).isEqualTo(403);
+        assertThat(post("/v1/webhooks/" + event + "/undo-match", landlord, Map.of("reason", " ")).status()).isEqualTo(400);
+        JsonNode undone = undo(landlord, event).body().get("event");
+        assertThat(undone.get("outcome").asText()).isEqualTo("UNMATCHED");
+        assertThat(undone.get("extractedRefCode").isNull()).isTrue();
+        JsonNode open = invoice(landlord, id);
+        assertThat(open.get("status").asText()).isEqualTo("PARTIALLY_PAID");
+        assertThat(open.get("paidAt").isNull()).isTrue();
+        assertThat(open.get("amountDueVnd").asLong()).isEqualTo(RENT + 100_000L);
+        assertThat(VietQrGenerator.verifyCrc(open.get("vietqrPayload").asText())).isTrue();
+        assertThat(open.get("vietqrPayload").asText()).contains("3100000").isNotEqualTo(wrong.get("vietqrPayload").asText());
+        assertThat(balance(landlord, right, "2190")).as("it waits where it was").isEqualTo(4_000_000L);
+        assertThat(balance(landlord, right, "2100")).isZero();
+        assertThat(balance(landlord, guessed, "1100")).isZero();
+        assertSound(landlord, guessed, right);
+        assertThat(undo(landlord, event).status()).isEqualTo(409);
+
+        String other = newInvoice(landlord, leaseIn(landlord, guessed, 0), "2027-01").get("id").asText();
+        assertThat(post("/v1/webhooks/" + event + "/manual-match", landlord, Map.of("invoiceId", other)).status()).isEqualTo(200);
+        assertThat(balance(landlord, guessed, "1100")).isEqualTo(4_000_000L);
+        assertSound(landlord, guessed, right);
+    }
+
+    @Test
+    void aTransferWithTheCodeOfSomebodyElseCanBeUndoneToo() {
+        String landlord = login("landlord");
+        String building = newBuilding(landlord, unique("ACC"));
+        String lease = leaseIn(landlord, building, 5_000_000L);
+        JsonNode bill = newInvoice(landlord, lease, "2027-01");
+        String tx = unique("WRONG");
+        long all = bill.get("totalAmountVnd").asLong();
+        transfer(tx, all, bill.get("referenceCode").asText());
+        post("/v1/leases/" + lease + "/settle-deposit", landlord, Map.of("damageFeeVnd", 0));
+        String event = jdbc.queryForObject("SELECT id::text FROM bank_webhook_events WHERE external_tx_id = ?", String.class, tx);
+
+        JsonNode undone = undo(landlord, event).body().get("event");
+        assertThat(undone.get("extractedRefCode").asText()).as("what the sender wrote").isEqualTo(bill.get("referenceCode").asText());
+        assertThat(invoice(landlord, bill.get("id").asText()).get("status").asText()).isEqualTo("UNPAID");
+        assertThat(balance(landlord, building, "1200")).as("the tenant who left owes it").isEqualTo(all);
+        assertSound(landlord, building);
+        JsonNode again = transfer(tx, all, bill.get("referenceCode").asText()).body();
+        assertThat(again.get("deduplicated").asBoolean()).isTrue();
+        assertThat(invoice(landlord, bill.get("id").asText()).get("status").asText()).isEqualTo("UNPAID");
+    }
+
+    @Test
+    void creditThatIsGoneKeepsTheMatchAndRacesCountOnce() throws Exception {
+        String landlord = login("landlord");
+        String account = unique("ACC");
+        String building = newBuilding(landlord, account);
+        String lease = leaseIn(landlord, building, 0);
+        String id = newInvoice(landlord, lease, "2027-01").get("id").asText();
+        String spent = waiting(account, RENT + 150_000L + 700_000L);
+        post("/v1/webhooks/" + spent + "/manual-match", landlord, Map.of("invoiceId", id));
+        post("/v1/leases/" + lease + "/repay-credit", landlord, Map.of("amountVnd", 1));
+        assertThat(undo(landlord, spent).status()).isEqualTo(409);
+        assertThat(invoice(landlord, id).get("status").asText()).isEqualTo("PAID");
+        assertSound(landlord, building);
+
+        for (int round = 0; round < 8; round++) {
+            String next = waiting(account, 10_000L); // all of it becomes credit
+            String match = "/v1/webhooks/" + next + "/manual-match";
+            post(match, landlord, Map.of("invoiceId", id));
+            long credit = balance(landlord, building, "2100");
+            List<Integer> replies = together(List.of(
+                    () -> undo(landlord, next), () -> undo(landlord, next),
+                    () -> post("/v1/leases/" + lease + "/repay-credit", landlord, Map.of("amountVnd", credit))));
+            assertThat(replies).containsExactlyInAnyOrder(200, 409, 409);
+            assertSound(landlord, building);
+            if (balance(landlord, building, "2100") == 0L) continue; // paid back first
+            assertThat(balance(landlord, building, "2100")).isEqualTo(credit - 10_000L);
+        }
+    }
+
     @Test
     void moneyThatPaysForNothingLeavesTheLedgerOnceAndWithAReason() throws Exception {
         String landlord = login("landlord");
@@ -312,6 +411,21 @@ class MoneyTrailIT extends ApiTestSupport {
                 () -> put("/v1/buildings/" + building, landlord, house));
         assertThat(changed.status()).isEqualTo(200);
         assertThat(qr(landlord, invoice)).contains("5555000055");
+    }
+
+    @Test
+    void twoPeopleUndoAMatchOnce() throws Exception {
+        String landlord = login("landlord");
+        String building = newBuilding(landlord, unique("ACC"));
+        JsonNode bill = newInvoice(landlord, leaseIn(landlord, building, 0), "2027-01");
+        String paid = unique("TWICE");
+        transfer(paid, 20_000L, bill.get("referenceCode").asText());
+        transfer(unique("OTHER"), 20_000L, bill.get("referenceCode").asText());
+        String event = jdbc.queryForObject("SELECT id::text FROM bank_webhook_events WHERE external_tx_id = ?", String.class, paid);
+        Reply second = waitsFor(() -> jdbc.update("UPDATE bank_webhook_events SET outcome = 'UNMATCHED', matched_invoice_id = NULL WHERE id = ?::uuid", event),
+                () -> undo(landlord, event));
+        assertThat(second.status()).isEqualTo(409);
+        assertThat(invoice(landlord, bill.get("id").asText()).get("paidAmountVnd").asLong()).isEqualTo(40_000L);
     }
 
     private long version(String building) {

@@ -18,10 +18,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 })
 class WithoutDemoIT extends ApiTestSupport {
 
-    private Reply signIn(String email, String password) {
-        return post("/v1/auth/login", null, Map.of("email", email, "password", password));
-    }
-
     @Test
     void demoAccountsDocumentationAndSimulatedMoneyAreGone() {
         assertThat(get("/health", null).body().get("demo").asBoolean()).isFalse();

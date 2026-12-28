@@ -50,3 +50,4 @@ Về bản chất đây là **bản demo một toà nhà, một tổ chức**: k
 | [04-danh-gia-va-lo-trinh-nang-cap.md](04-danh-gia-va-lo-trinh-nang-cap.md) | Đối chiếu README ↔ mã, danh sách lỗi và rủi ro có mã số, nợ kỹ thuật, lộ trình 3 đợt, top 5 việc làm trước |
 | [05-ket-qua-nang-cap-dot-1.md](05-ket-qua-nang-cap-dot-1.md) | Kết quả đợt 1: cài đặt, mã mời, ràng buộc sổ cái, tất toán cọc, kiểm tra dữ liệu nhập; bằng chứng và phần chưa làm |
 | [06-ket-qua-nang-cap-dot-2.md](06-ket-qua-nang-cap-dot-2.md) | Kết quả đợt 2: biểu mẫu hợp đồng, tiền chưa khớp và tiền trả lại, hạn trả và phí trễ hạn, sửa toà nhà |
+| [07-ket-qua-nang-cap-dot-3.md](07-ket-qua-nang-cap-dot-3.md) | Kết quả đợt 3: phiên đăng nhập thu hồi được, giới hạn đăng nhập sai, đóng tài khoản, gỡ khoản tiền ghép nhầm |

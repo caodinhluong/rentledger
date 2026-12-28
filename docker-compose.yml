@@ -26,6 +26,8 @@ services:
         condition: service_healthy
     environment:
       SERVER_PORT: 8081
+      SERVER_FORWARD_HEADERS_STRATEGY: ${TRUSTED_PROXY:+native}
+      SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES: ${TRUSTED_PROXY:-}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-rentledger}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-rentledger}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-rentledger_dev}
