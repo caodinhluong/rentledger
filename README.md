@@ -1,4 +1,4 @@
-# RentLedger v2.2
+# RentLedger v2.3
 
 **FinTech Apartment Billing, 8-Account Double-Entry Accounting & VietQR Auto-Reconciliation Engine — Java 21 + Spring Boot 3.4 + PostgreSQL 16 + Vue 3 / Pinia.**
 
@@ -9,15 +9,16 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
 ## Key Engineering Highlights
 
 - **Roles & Invitations (`PBKDF2WithHmacSHA256` + HS256 JWT):** Role hierarchy `TENANT < ACCOUNTANT < LANDLORD`. Nobody registers without an invitation: the landlord creates a code that works once, for seven days, for one lease or for an accountant. A tenant sees **only that lease** and its invoices, not those of earlier tenants of the same unit.
+- **Sessions That End (`SessionStore.java`, `SignInLimiter.java`):** Every request checks its session in the database, so signing out, a new password or an account that the landlord closes counts at once. Refresh tokens work once, and a copied one ends the session. Ten wrong passwords per account and address block sign-in for 15 minutes (ADR-14).
 - **8-Account Immutable Double-Entry General Ledger (`LedgerService.java`):** Enforces `SUM(Debits) == SUM(Credits)` on every transaction across `1100 Bank Cash`, `1200 Accounts Receivable`, `2100 Tenant Advance Credit`, `2190 Unidentified Transfers`, `2200 Security Deposit Liability`, `4100 Rental Revenue`, `4200 Utility & Service Revenue`, and `4300 Late Fee & Damage Recovery Revenue`, with live Trial Balance verification and RFC-4180 CSV General Ledger export. PostgreSQL refuses unbalanced entries and changes of posted ones, and an **integrity check** compares the ledger with the open invoices, tenant credit, waiting transfers and deposits.
-- **Advisory-Lock + Pessimistic-Write Bank Reconciliation (`ReconciliationService.java`):** Verifies constant-time **HMAC-SHA256** (`X-RentLedger-Signature`), acquires `pg_advisory_xact_lock(hashtext(externalTxId))` to serialize simultaneous duplicate replays cleanly without 500 errors, locks `UnitLease` and then `Invoice` with `PESSIMISTIC_WRITE` (the same order everywhere, see ADR-08), regenerates VietQR after partial payments, credits overpayments to Account `2100`, and routes missing-memo transfers to the **Manual Reconciliation Queue**. That money is in the ledger from the first moment, on Account `2190` (ADR-11).
+- **Advisory-Lock + Pessimistic-Write Bank Reconciliation (`ReconciliationService.java`):** Verifies constant-time **HMAC-SHA256** (`X-RentLedger-Signature`), acquires `pg_advisory_xact_lock(hashtext(externalTxId))` to serialize simultaneous duplicate replays cleanly without 500 errors, locks `UnitLease` and then `Invoice` with `PESSIMISTIC_WRITE` (the same order everywhere, see ADR-08), regenerates VietQR after partial payments, credits overpayments to Account `2100`, and routes missing-memo transfers to the **Manual Reconciliation Queue**. That money is in the ledger from the first moment, on Account `2190` (ADR-11). A wrong match can be undone, also an automatic one (ADR-15).
 - **Automatic Credit Offset (`2100`), Immutable Void Reversals & Move-Out Deposit Settlement (`2200`):**
   - Issuing next month's invoice automatically offsets `UnitLease.creditBalanceVnd` (`DR 2100 / CR 1200`) and recalculates the net VietQR.
   - Voiding an unpaid invoice never deletes history — it posts an offsetting **Credit Memo Reversal** (`DR 4100/4200/4300 / CR 1200`) and rolls back meter readings cleanly.
   - Move-out settlement (`POST /v1/leases/{id}/settle-deposit`) atomically releases Account `2200` Deposit + Account `2100` Credit, deducts open AR + damage fees, and posts exact tenant cash refund (`CR 1100`) in one balanced entry. Damage beyond the deposit becomes an invoice with its own VietQR.
   - Credit that goes back to a tenant, for example a transfer that came after the settlement, is booked with `DR 2100 / CR 1100`.
 - **Vietnam EVN 6-Tier Progressive Tariff + Late Fee Engine (`BillingEngine.java`):** Exact `BigDecimal` math across all 6 EVN brackets (`0–50` to `401+ kWh`), mid-month proration rounded to 1,000 VND, and late fees that start after the due date of the invoice (`1%/day` capped at `10%`, `50k VND` floor, never above the debt, no fee on a fee, see ADR-12).
-- **Vue 3 + Pinia 6-Tab FinTech Workbench:** Canvas VietQR rendering, EVN breakdown inspector, Unmatched Reconciliation Queue, Lease/Deposit Settlement calculator with live refund preview, building and bank account, 8-account Trial Balance & Audit Trail, and, in demo mode, a 1-click Bank Webhook Simulator.
+- **Vue 3 + Pinia 7-Tab FinTech Workbench:** Canvas VietQR rendering, EVN breakdown inspector, Unmatched Reconciliation Queue, Lease/Deposit Settlement calculator with live refund preview, building and bank account, own password and the people with an account, 8-account Trial Balance & Audit Trail, and, in demo mode, a 1-click Bank Webhook Simulator.
 
 ---
 
@@ -25,13 +26,13 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
 
 ```mermaid
 flowchart LR
-    Vue["Vue 3 + Pinia Workbench<br/>(6 Tabs · RBAC · Canvas VietQR · Queue)"] -->|"JWT Bearer REST"| API["Java 21 + Spring Boot 3.4<br/>(RBAC · Billing · Double-Entry · VietQR)"]
+    Vue["Vue 3 + Pinia Workbench<br/>(7 Tabs · RBAC · Canvas VietQR · Queue)"] -->|"JWT Bearer REST"| API["Java 21 + Spring Boot 3.4<br/>(RBAC · Billing · Double-Entry · VietQR)"]
     Bank["Bank notification gateway"] -->|"HMAC-SHA256 POST /v1/webhooks/bank"| API
     API -->|"pg_advisory_xact_lock (externalTxId)<br/>PESSIMISTIC_WRITE (Lease, then Invoice)<br/>SUM(DR) == SUM(CR)"| PG[("PostgreSQL 16<br/>Accounts 1100..4300")]
     API -->|"CSV GL Export & Audit Trail"| GL["Trial Balance & General Ledger"]
 ```
 
-FinTech Architectural Decision Records (ADR-01 → ADR-13) live in [docs/architecture.md](docs/architecture.md).
+FinTech Architectural Decision Records (ADR-01 → ADR-15) live in [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -61,21 +62,27 @@ Limits to know about:
 - After a change of the bank account, a tenant who saved an older QR picture still pays to the old account.
 - The rates of the late fee are the same for every building. Only the days to pay can be set. Check that your contracts agree to them.
 - With several buildings, a transfer without a code counts for the building with that `accountNo`, or else for the oldest one, until somebody matches it.
-- Put HTTPS in front before anybody signs in over a network.
+- Put HTTPS in front before anybody signs in over a network. Behind a reverse proxy also set `TRUSTED_PROXY` in `.env` to its address, and close `API_PORT` to everybody else. Otherwise the sign-in limit takes all people for one address.
+- **Nobody can reset a forgotten password yet.** The landlord closes the old account and invites the person again, with another email address.
+- A match cannot be undone after its surplus was used as credit or paid back.
+
+### Upgrading from 2.2
+
+Back up the database and start 2.3. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
 
 ### Upgrading from 2.1
 
-Back up the database and start 2.2. Two things look different afterwards:
+Back up the database and start 2.3. Two things look different afterwards:
 
 - Transfers that wait in the queue appear in the ledger, on Accounts `1100` and `2190`. Take those that are not rent out with a reason.
 - Every invoice gets a due date, five days after it was issued. Open ones that are older count as overdue at once, but a fee is only charged when somebody presses the button. Set your own number of days under **Building**.
 
-`POST /v1/invoices/{id}/apply-late-fee` ignores `daysOverdue` now, because the server counts the days.
+`POST /v1/invoices/{id}/apply-late-fee` ignores `daysOverdue` now, because the server counts the days. The points under "Upgrading from 2.2" apply as well.
 
 ### Upgrading from 2.0
 
 1. Back up the database, and set both secrets in `.env`. The published ones are refused, and new ones sign everybody out.
-2. Start 2.2. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
+2. Start 2.3. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
 3. Damage beyond a deposit gets the invoice that 2.0 did not create. If the header still says that the ledger differs from the invoices, payments were lost in 2.0: compare with your bank statement.
 4. Open invoices of units with more than 8 letters and digits keep a code that transfers are not recognised by. Match those by hand.
 5. Tenants chose their unit themselves in 2.0, so their accounts have no lease after the upgrade. Send each of them a new invitation code, which they enter after signing in.
@@ -97,11 +104,11 @@ Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` sec
 
 | Layer | Scope | Command | Tests |
 |---|---|---|---|
-| **1: Unit** | Billing, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 14 |
-| **2: Component** | Sign-in, invitations, building, lease form, manual match, repayments, settlement (Vitest) | `make test-web` | 11 |
-| **3: Integration** | Access, input, ledger rules of the database, late fees, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 38 |
+| **1: Unit** | Billing, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 15 |
+| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form, manual match and undo, repayments, settlement (Vitest) | `make test-web` | 19 |
+| **3: Integration** | Access, sessions, sign-in limit, input, ledger rules of the database, late fees, undo, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 53 |
 | **4: Stress** | 20 replays of one transfer, 12 partial payments at once | in `make test-java-all` | 2 |
-| **5: Browser** | Docker images + Chromium, from the demo tenant to a newly invited one | `make up`, then `make test-e2e` | 5 journeys |
+| **5: Browser** | Docker images + Chromium, from the demo tenant to an account that is closed | `make up`, then `make test-e2e` | 6 journeys |
 
 CI runs all of them, and checks that the API refuses to start without secrets.
 
@@ -112,7 +119,10 @@ CI runs all of them, and checks that the API refuses to start without secrets.
 | Method & Path | Role / Guard | Purpose |
 |---|---|---|
 | `GET /health` | Public | Health check including the database, and whether this is a demo |
-| `POST /v1/auth/login`, `/refresh` | Public | PBKDF2 + HS256 JWT authentication |
+| `POST /v1/auth/login` | Public, limited | Starts a session; `429` with `Retry-After` after too many attempts |
+| `POST /v1/auth/refresh`, `/logout` | Refresh token | A new pair of tokens (each refresh token works once), or the end of the session |
+| `POST /v1/auth/logout-everywhere`, `/password` | Tenant+ | End all own sessions; change the password, which ends them too and answers with new tokens |
+| `GET /v1/accounts`, `POST /v1/accounts/{id}/close`, `/reopen` | Landlord | Who has an account, and who may sign in |
 | `POST /v1/auth/register` | Invitation code | New tenant or accountant |
 | `POST /v1/auth/redeem` | Tenant | Attach an existing account to a lease |
 | `POST /v1/invitations` | Landlord | Create a code for a lease or an accountant |
@@ -131,6 +141,8 @@ CI runs all of them, and checks that the API refuses to start without secrets.
 | `POST /v1/webhooks/simulate` | Accountant+ (demo mode only) | Books a transfer that no bank sent, with an audit record |
 | `GET /v1/webhooks/unmatched`, `POST /v1/webhooks/{id}/manual-match` | Accountant+ | Inspect & manually match missing-memo transfers (`DR 2190`) |
 | `POST /v1/webhooks/{id}/return` | Landlord | Take a waiting transfer that is not rent out of the ledger, with a reason (`DR 2190 / CR 1100`) |
+| `POST /v1/webhooks/{id}/undo-match` | Landlord | Put a matched transfer back in the queue, with a reason (`DR 1200, 2100 / CR 2190`) |
+| `GET /v1/invoices/{id}/transfers` | Accountant+ | The bank transfers that paid an invoice |
 | `GET /v1/buildings/{id}/trial-balance`, `/ledger.csv` | Accountant+ | Live 8-account Trial Balance proof & RFC-4180 CSV General Ledger |
 | `GET /v1/buildings/{id}/ledger-integrity` | Accountant+ | Ledger minus invoices, credit, deposits and waiting transfers: four zeros when all is well |
 | `GET /v1/audit-logs` | Accountant+ | Governance audit trail |

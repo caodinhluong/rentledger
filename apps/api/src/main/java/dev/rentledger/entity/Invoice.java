@@ -140,6 +140,16 @@ public class Invoice {
         return Math.max(0L, BillingEngine.computeLateFeeVnd(billStillDue, daysOverdue) - lateFeeVnd);
     }
 
+    /** A payment that was not for this invoice. The caller books it and holds the locks. */
+    public void takeBackPayment(long amountVnd) {
+        if (amountVnd <= 0 || amountVnd > paidAmountVnd) {
+            throw new IllegalStateException(referenceCode + " has payments of " + paidAmountVnd + " VND, not " + amountVnd);
+        }
+        paidAmountVnd -= amountVnd;
+        status = paidAmountVnd == 0L ? "UNPAID" : "PARTIALLY_PAID";
+        paidAt = null;
+    }
+
     /** Money, credit or deposit. The caller books it and holds the locks. */
     public void addPayment(long amountVnd) {
         if (amountVnd <= 0 || amountVnd > getAmountDueVnd()) {

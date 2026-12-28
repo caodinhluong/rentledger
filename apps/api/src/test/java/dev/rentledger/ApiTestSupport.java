@@ -54,8 +54,26 @@ abstract class ApiTestSupport {
         return call(HttpMethod.POST, path, token, body);
     }
 
+    private static final Map<String, String> TOKENS = new ConcurrentHashMap<>();
+
+    /** One session per demo account for all tests, because checking a password is slow on purpose. */
     String login(String who) {
-        return post("/v1/auth/login", null, Map.of("email", who + "@rentledger.dev", "password", "rentledger123")).body().get("accessToken").asText();
+        return TOKENS.computeIfAbsent(who, w -> signIn(w + "@rentledger.dev", "rentledger123").body().get("accessToken").asText());
+    }
+
+    Reply signIn(String email, String password) {
+        return post("/v1/auth/login", null, Map.of("email", email, "password", password));
+    }
+
+    String invite(String landlord, String role, String leaseId) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("role", role);
+        body.put("leaseId", leaseId);
+        return post("/v1/invitations", landlord, body).body().get("code").asText();
+    }
+
+    Reply register(String email, String password, String code) {
+        return post("/v1/auth/register", null, Map.of("name", "New person", "email", email, "password", password, "inviteCode", code));
     }
 
     String demoBuilding() {

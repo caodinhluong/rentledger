@@ -6,7 +6,10 @@ import ReconciliationQueue from '../src/components/ReconciliationQueue.vue';
 import LeasesDepositView from '../src/components/LeasesDepositView.vue';
 import FirstSteps from '../src/components/FirstSteps.vue';
 import BuildingForm from '../src/components/BuildingForm.vue';
-import { daysInMonth, type BankWebhookItem, type InvoiceItem, type LeaseItem } from '../src/api';
+import AccountPanel from '../src/components/AccountPanel.vue';
+import InvoiceTransfers from '../src/components/InvoiceTransfers.vue';
+import { useRentStore } from '../src/stores/rentStore';
+import { api, daysInMonth, tokenStore, type BankWebhookItem, type InvoiceItem, type LeaseItem } from '../src/api';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -216,6 +219,127 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     expect(wrapper.emitted('matched')).toBeTruthy();
   });
 
+  it('puts a transfer back in the queue with a reason, and only for a landlord', async () => {
+    const event = { ...SAMPLE_UNMATCHED, outcome: 'RECONCILED_OVERPAID', overpaymentVnd: 200_000 };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer({ events: [event], event }));
+    const staff = mount(InvoiceTransfers, { props: { invoice: SAMPLE_INVOICE, userRole: 'ACCOUNTANT' } });
+    await flushPromises();
+    expect(staff.text()).toContain('FT202612UNM01');
+    expect(staff.find('button').exists()).toBe(false);
+    const wrapper = mount(InvoiceTransfers, { props: { invoice: SAMPLE_INVOICE, userRole: 'LANDLORD' } });
+    await flushPromises();
+    await wrapper.get('button').trigger('click');
+    const reason = wrapper.get<HTMLInputElement>('[data-testid="undo-form"] input');
+    expect(reason.element.required).toBe(true);
+    await reason.setValue('this was P203');
+    await wrapper.get('[data-testid="undo-form"]').trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({ path: '/v1/webhooks/wh-1/undo-match', body: { reason: 'this was P203' } });
+    expect(wrapper.emitted('undone')?.[0]?.[0]).toContain('FT202612UNM01');
+  });
+
+  const person = { id: 'u-1', email: 'own@example.test', name: 'Own', role: 'LANDLORD' as const, leaseId: null, unitCode: null };
+
+  it('closes an account only after a second click, and never the own one', async () => {
+    const accounts = [{ ...person, open: true, demo: false }, { ...person, id: 'u-2', email: 'left@example.test', role: 'ACCOUNTANT', open: true, demo: false }, { ...person, id: 'u-3', open: false, demo: true }];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer({ accounts, account: accounts[1] }));
+    const wrapper = mount(AccountPanel, { props: { user: person } });
+    await flushPromises();
+    const [own, other, demo] = wrapper.findAll('[data-testid="account-row"]');
+    expect([own!, demo!].some((row) => row.find('button').exists())).toBe(false);
+    await other!.get('button').trigger('click');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await other!.findAll('button').find((b) => b.text() === 'Yes, close it')!.trigger('click');
+    await flushPromises();
+    expect(new URL(String(fetchMock.mock.calls[1]![0])).pathname).toBe('/v1/accounts/u-2/close');
+    expect(mount(AccountPanel, { props: { user: { ...person, role: 'TENANT' } } }).text()).not.toContain('People with an account');
+  });
+
+  describe('a session', () => {
+    const path = (call: unknown[]) => new URL(String(call[0])).pathname;
+    const signedIn = () => {
+      setActivePinia(createPinia());
+      const store = useRentStore();
+      store.user = person;
+      tokenStore.set({ accessToken: 'old', refreshToken: 'refresh-1', user: person });
+      return store;
+    };
+
+    it('is renewed once for several requests', async () => {
+      signedIn();
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+        if (String(url).endsWith('/refresh')) return answer({ accessToken: 'new', refreshToken: 'refresh-2', user: person });
+        const token = (init!.headers as Record<string, string>).Authorization;
+        return token === 'Bearer new' ? answer({ accounts: [] }) : answer({ error: 'no' }, 401);
+      });
+      await Promise.all([api.accounts(), api.accounts(), api.accounts()]);
+      expect(fetchMock.mock.calls.filter((c) => path(c) === '/v1/auth/refresh')).toHaveLength(1);
+      expect(tokenStore.getRefresh()).toBe('refresh-2');
+    });
+
+    it('leads to the sign-in page when the server ended it, and not when the server is away', async () => {
+      const store = signedIn();
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => answer({ error: 'x' }, String(url).endsWith('/refresh') ? 503 : 401));
+      await expect(api.accounts()).rejects.toThrow('cannot be reached');
+      expect([store.user?.id, tokenStore.getRefresh()]).toEqual(['u-1', 'refresh-1']);
+      fetchMock.mockImplementation(async () => answer({ error: 'x' }, 401));
+      await expect(api.accounts()).rejects.toThrow();
+      expect([store.user, tokenStore.getRefresh()]).toEqual([null, null]);
+      expect(store.signInNotice).toContain('session has ended');
+    });
+
+    it('is over here too after signing out in another tab', async () => {
+      const store = signedIn();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer({ error: 'x' }, 401));
+      tokenStore.clear();
+      await expect(api.accounts()).rejects.toThrow();
+      expect(store.user).toBeNull();
+    });
+
+    it('does not repeat a request as somebody else who signed in in another tab', async () => {
+      const store = signedIn();
+      const other = { accessToken: 'theirs', refreshToken: 'refresh-9', user: { ...person, id: 'u-9' } };
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        tokenStore.set(other);
+        return answer({ error: 'x' }, 401);
+      });
+      await expect(api.setAccess('u-2', false)).rejects.toThrow();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect([store.user, tokenStore.getAccess()]).toEqual([null, 'theirs']);
+
+      store.user = person;
+      fetchMock.mockImplementation(async (url) => answer(String(url).endsWith('/me') ? { user: other.user } : { buildings: [] }));
+      window.dispatchEvent(new StorageEvent('storage'));
+      await flushPromises();
+      expect(store.user?.id).toBe('u-9');
+    });
+
+    it('does not come back when the new password arrives after signing out', async () => {
+      const store = signedIn();
+      const wrapper = mount(AccountPanel, { props: { user: { ...person, role: 'TENANT' } } });
+      let arrive = (_: Response) => {};
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+        String(url).endsWith('/password') ? new Promise<Response>((r) => (arrive = r)) : new Response(null, { status: 204 }),
+      );
+      await wrapper.get('[data-testid="password-form"]').trigger('submit');
+      store.logout();
+      arrive(answer({ accessToken: 'live', refreshToken: 'refresh-live', user: person }));
+      await flushPromises();
+      expect(tokenStore.getAccess()).toBeNull();
+      expect(sent(fetchMock)).toEqual({ path: '/v1/auth/logout', body: { refreshToken: 'refresh-live' } });
+    });
+
+    it('ends on the server when somebody signs out', async () => {
+      const store = signedIn();
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 204 }));
+      store.logout();
+      expect([store.user, tokenStore.getAccess()]).toEqual([null, null]);
+      await flushPromises();
+      expect(sent(fetchMock)).toEqual({ path: '/v1/auth/logout', body: { refreshToken: 'refresh-1' } });
+      expect(store.signInNotice).toBe('');
+    });
+  });
+
   it('changes a building with its present values as the start', async () => {
     const payload = {
       name: 'House',
@@ -270,6 +394,8 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
 
     expect(wrapper.text()).toContain('FT202612UNM01');
     const matchBtn = wrapper.findAll('button').find((b) => b.text().includes('Match & Post Journal'))!;
+    expect(matchBtn.attributes('disabled')).toBeDefined();
+    await wrapper.get('select').setValue('inv-1');
     await matchBtn.trigger('click');
     await flushPromises();
 

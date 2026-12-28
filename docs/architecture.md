@@ -72,8 +72,8 @@
 **Context:** Apartment billing contains private financial records; tenants must access only their own invoices and QR codes without seeing building-wide accounting ledgers or other tenants' balances.
 
 **Decision:**
-- Implement `PBKDF2WithHmacSHA256` password hashing (65,536 iterations, 16-byte random salt, constant-time verify) and HS256 JWT signing/verification with pure JDK 21 `javax.crypto` primitives.
-- Enforce `TENANT < ACCOUNTANT < LANDLORD` via `AuthInterceptor` + `@RequireRole`, filtering by the lease of the account (ADR-09) and returning `403 Forbidden` for invoices of other leases. Role and lease are read from the database on every request, not from the token.
+- Implement `PBKDF2WithHmacSHA256` password hashing (600,000 iterations as OWASP recommends, named in the hash, 16-byte random salt, constant-time verify) and HS256 JWT signing/verification with pure JDK 21 `javax.crypto` primitives.
+- Enforce `TENANT < ACCOUNTANT < LANDLORD` via `AuthInterceptor` + `@RequireRole`, filtering by the lease of the account (ADR-09) and returning `403 Forbidden` for invoices of other leases. Session, role and lease are read from the database on every request, not from the token (ADR-14).
 
 ---
 
@@ -105,7 +105,7 @@
 **Context:** Hibernate created the tables, with one foreign key and no other rule. "Immutable" was a habit. The trial balance only proves that each entry is balanced, not that the entries match the invoices.
 
 **Decision:**
-- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, and Hibernate only validates.
+- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, and Hibernate only validates.
 - Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on entries, lines and the audit trail, entries whose debits and credits differ when the transaction ends, and lines added to an entry later. The application still connects as owner of the tables, so this stops mistakes, not somebody who has the database password.
 - Partial unique indexes allow one active lease per unit and one monthly invoice per lease and month, also when two requests arrive at once.
 - `GET /v1/buildings/{id}/ledger-integrity` compares `1200` with what invoices still ask for, `2100` with tenant credit, `2190` with the transfers that wait and `2200` with deposits, in one statement. The web app shows the result next to the trial balance.
@@ -149,3 +149,31 @@
 - It locks all leases of the building in the order that a batch uses, then the building, then the open invoices. Billing takes a shared lock on the building, so an invoice is either written before the change and rewritten by it, or it waits and gets the new account.
 - The audit trail records the account before and after. A building carries a version, and a form that was opened before somebody else's change gets `409` instead of putting the old account back.
 - All payments of the building wait for that moment. The account changes once in years.
+
+---
+
+## ADR-14: A Session Can End Before Its Tokens Do, and Guessing Is Limited
+
+**Context:** Tokens were only signed. Signing out removed them from the browser, a copied refresh token worked for seven days and could be renewed for ever, nobody could change a password, and an accountant who left kept access. Passwords could be guessed without limit.
+
+**Decision:**
+- `user_sessions` has one row per sign-in, and the access token names it. No row, no access: signing out, a new password and a closed account count with the next request. This costs one more lookup by primary key per request.
+- A refresh token is 256 random bits, stored as SHA-256, and works once. Using it again within 30 seconds is allowed, because tabs renew at the same moment and answers get lost. After that it ends the session and leaves an audit record, because two people have it. Whoever uses a copied token within those 30 seconds is not noticed.
+- A session ends after seven days without use and after 30 days in any case.
+- A sign-in locks the account and looks again before it opens the session. A password that was changed or an account that was closed while the password was being checked does not get one.
+- Ten attempts per account and address, and 50 per address, in 15 minutes. They are counted before the password is checked, so a hundred at once do not slip through, and a right password takes its attempt back. An IPv6 address counts as its /64. Unknown email addresses take as long as known ones, also those whose hash is from an earlier release.
+- The address is the one of the connection. `X-Forwarded-For` counts only when the request comes from `TRUSTED_PROXY`. Trusting every private address, as Tomcat does by default, would let anybody in the same network make up a new one for each guess.
+- There is no limit per account over all addresses. It would let anybody lock the landlord out. Against guessing from many addresses only the length of the password helps, until there is a second factor.
+- Closing an account keeps its row, because the audit trail and invitations refer to it. Nobody can close their own account, so one landlord always remains.
+
+---
+
+## ADR-15: A Match Can Be Undone, and the Money Waits Again
+
+**Context:** The queue preselected the first open invoice, and a wrong click could not be corrected: the ledger only grows, and a paid invoice cannot be voided. The same happened when a tenant used the code of an old bill.
+
+**Decision:**
+- `POST /v1/webhooks/{id}/undo-match` posts the reverse (`DR 1200` and `DR 2100` / `CR 2190`), opens the invoice again with a new VietQR and returns the transfer to the queue of that building. It needs a landlord and a reason, and works for automatic matches too.
+- If part of the transfer became credit and that credit was used or paid back since, the undo is refused. Taking it back would leave the tenant with a negative balance that nobody agreed to.
+- After a settlement it is allowed. The invoice is then a debt of somebody who has left, which is what happened.
+- The queue chooses nothing in advance.

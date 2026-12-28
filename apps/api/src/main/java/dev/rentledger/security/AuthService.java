@@ -11,21 +11,26 @@ import dev.rentledger.repo.InvitationRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 public class AuthService {
 
     private static final long ACCESS_TTL_SEC = 3600L;
-    private static final long REFRESH_TTL_SEC = 7 * 86400L;
     private static final Duration INVITATION_TTL = Duration.ofDays(7);
     private static final int MIN_ADMIN_PASSWORD = 12;
+    /** Checking an unknown address takes as long as checking a known one. */
+    private static final String NOBODY = AuthCrypto.hashPassword(UUID.randomUUID().toString());
 
     private static final String DEMO_PASSWORD = "rentledger123";
     private static final String DEMO_TENANT = "tenant@rentledger.dev";
@@ -33,6 +38,7 @@ public class AuthService {
 
     public record UserDto(UUID id, String email, String name, String role, UUID leaseId, String unitCode) {}
     public record AuthTokens(String accessToken, String refreshToken, UserDto user) {}
+    public record Account(UUID id, String email, String name, String role, String unitCode, boolean open, boolean demo, Instant createdAt) {}
     public record NewInvitation(String code, String role, UUID leaseId, Instant expiresAt) {}
 
     private final AppUserRepository userRepo;
@@ -40,19 +46,28 @@ public class AuthService {
     private final InvitationRepository invitationRepo;
     private final UnitLeaseRepository leaseRepo;
     private final RentLedgerProperties props;
+    private final SessionStore sessions;
+    private final SignInLimiter limiter;
+    private final TransactionTemplate tx;
 
     public AuthService(
             AppUserRepository userRepo,
             AuditLogRepository auditRepo,
             InvitationRepository invitationRepo,
             UnitLeaseRepository leaseRepo,
-            RentLedgerProperties props
+            RentLedgerProperties props,
+            SessionStore sessions,
+            SignInLimiter limiter,
+            TransactionTemplate tx
     ) {
         this.userRepo = userRepo;
         this.auditRepo = auditRepo;
         this.invitationRepo = invitationRepo;
         this.leaseRepo = leaseRepo;
         this.props = props;
+        this.sessions = sessions;
+        this.limiter = limiter;
+        this.tx = tx;
     }
 
     public void seedDemoUsers() {
@@ -106,14 +121,11 @@ public class AuthService {
 
     /** The password of the demo accounts is public, and a database can outlive the demo. */
     private boolean maySignIn(AppUser u) {
-        return props.isDemo() || !DEMO_EMAILS.contains(u.getEmail());
+        return !u.isClosed() && (props.isDemo() || !DEMO_EMAILS.contains(u.getEmail()));
     }
 
-    private AuthTokens issueTokens(AppUser u) {
-        String id = u.getId().toString();
-        String access = AuthCrypto.signJwt(id, u.getEmail(), u.getName(), u.getRole(), "access", ACCESS_TTL_SEC, props.jwtSecret());
-        String refresh = AuthCrypto.signJwt(id, u.getEmail(), u.getName(), u.getRole(), "refresh", REFRESH_TTL_SEC, props.jwtSecret());
-        return new AuthTokens(access, refresh, toDto(u));
+    private AuthTokens tokens(AppUser u, SessionStore.Session session) {
+        return new AuthTokens(AuthCrypto.signJwt(u.getId(), session.id(), ACCESS_TTL_SEC, props.jwtSecret()), session.refreshToken(), toDto(u));
     }
 
     private UserDto toDto(AppUser u) {
@@ -147,16 +159,16 @@ public class AuthService {
         if (userRepo.findByEmail(cleanEmail).isPresent()) {
             throw new IllegalStateException("Email already registered");
         }
-        AppUser u = userRepo.save(newUser(cleanEmail, name.trim(), invitation.getRole(), invitation.getLeaseId(), password));
+        AppUser u = userRepo.saveAndFlush(newUser(cleanEmail, name.trim(), invitation.getRole(), invitation.getLeaseId(), password));
         invitation.use(u.getId());
         recordAudit(cleanEmail, "invitation.used", "user", cleanEmail, u.getRole());
-        return issueTokens(u);
+        return tokens(u, sessions.open(u.getId()));
     }
 
     /** For a tenant who already has an account: a new lease, or an account of a release without invitations. */
     @Transactional
     public UserDto redeem(UUID userId, String code) {
-        AppUser u = userRepo.findById(userId).orElseThrow(() -> new SecurityException("Account not found"));
+        AppUser u = userRepo.findByIdForUpdate(userId).orElseThrow(() -> new SecurityException("Account not found"));
         Invitation invitation = openInvitation(code);
         if (!"TENANT".equals(u.getRole()) || !"TENANT".equals(invitation.getRole())) {
             throw new IllegalArgumentException("This code is not for your account");
@@ -174,30 +186,105 @@ public class AuthService {
                 .orElseThrow(() -> new IllegalArgumentException("The invitation code is wrong, used or expired. Please ask for a new one"));
     }
 
-    public AuthTokens login(String email, String password) {
-        return userRepo.findByEmail(cleanEmail(email))
-                .filter(this::maySignIn)
-                .filter(u -> AuthCrypto.verifyPassword(password, u.getPasswordHash()))
-                .map(this::issueTokens)
-                .orElseThrow(() -> new SecurityException("Invalid email or password"));
+    public AuthTokens login(String rawEmail, String password, String address) {
+        String email = cleanEmail(rawEmail);
+        limiter.attempt(address, email);
+        AppUser found = userRepo.findByEmail(email).filter(this::maySignIn).orElse(null);
+        if (!AuthCrypto.verifyPassword(password, found == null ? NOBODY : found.getPasswordHash())) throw wrongPassword();
+        AuthTokens tokens = tx.execute(s -> {
+            AppUser u = lockUnchanged(found, password).filter(this::maySignIn).orElseThrow(AuthService::wrongPassword);
+            if (AuthCrypto.isOutdated(u.getPasswordHash())) u.setPasswordHash(AuthCrypto.hashPassword(password));
+            return tokens(u, sessions.open(u.getId()));
+        });
+        limiter.succeeded(address, email);
+        return tokens;
+    }
+
+    /** Checking a password is slow, so it happens before the lock, and again only if the password changed in between. */
+    private Optional<AppUser> lockUnchanged(AppUser checked, String password) {
+        return userRepo.findByIdForUpdate(checked.getId())
+                .filter(u -> u.getPasswordHash().equals(checked.getPasswordHash()) || AuthCrypto.verifyPassword(password, u.getPasswordHash()));
+    }
+
+    private static SecurityException wrongPassword() {
+        return new SecurityException("Invalid email or password");
     }
 
     public AuthTokens refresh(String refreshToken) {
-        return userOf(refreshToken, "refresh")
-                .map(this::issueTokens)
-                .orElseThrow(() -> new SecurityException("Invalid or expired refresh token"));
+        return tx.execute(s -> sessions.renew(refreshToken).flatMap(session -> {
+            AppUser u = userRepo.findById(session.userId()).orElseThrow();
+            if (session.refreshToken() == null) {
+                recordAudit(u.getEmail(), "session.token_reused", "user", u.getEmail(), "An old refresh token came back. The session has ended");
+                return Optional.empty();
+            }
+            return Optional.of(u).filter(this::maySignIn).map(user -> tokens(user, session));
+        })).orElseThrow(() -> new SecurityException("The session has ended. Please sign in again"));
+    }
+
+    public void logout(String refreshToken) {
+        sessions.endOf(refreshToken);
+    }
+
+    @Transactional
+    public void logoutEverywhere(UUID userId) {
+        AppUser u = userRepo.findByIdForUpdate(userId).orElseThrow();
+        sessions.endAll(userId);
+        recordAudit(u.getEmail(), "session.all_ended", "user", u.getEmail(), "");
+    }
+
+    /** Ends every session, and starts a new one for whoever knew the password. */
+    public AuthTokens changePassword(UUID userId, String current, String next, String address) {
+        AppUser found = userRepo.findById(userId).orElseThrow();
+        refuseDemoAccount(found);
+        limiter.attempt(address, found.getEmail());
+        if (!AuthCrypto.verifyPassword(current, found.getPasswordHash())) throw new IllegalArgumentException("The current password is wrong");
+        String hash = AuthCrypto.hashPassword(next);
+        AuthTokens tokens = tx.execute(s -> {
+            AppUser u = lockUnchanged(found, current).filter(this::maySignIn)
+                    .orElseThrow(() -> new IllegalArgumentException("The current password is wrong"));
+            u.setPasswordHash(hash);
+            sessions.endAll(userId);
+            recordAudit(u.getEmail(), "password.changed", "user", u.getEmail(), "");
+            return tokens(u, sessions.open(userId));
+        });
+        limiter.succeeded(address, found.getEmail());
+        return tokens;
+    }
+
+    private static void refuseDemoAccount(AppUser u) {
+        if (DEMO_EMAILS.contains(u.getEmail())) throw new IllegalStateException("Demo accounts stay as they are");
+    }
+
+    public List<Account> accounts() {
+        List<AppUser> users = userRepo.findAllByOrderByCreatedAtAsc();
+        Map<UUID, String> units = leaseRepo.findAllById(users.stream().map(AppUser::getLeaseId).filter(Objects::nonNull).toList())
+                .stream().collect(Collectors.toMap(UnitLease::getId, UnitLease::getUnitCode));
+        return users.stream().map(u -> account(u, units.get(u.getLeaseId()))).toList();
+    }
+
+    private Account account(AppUser u, String unitCode) {
+        return new Account(u.getId(), u.getEmail(), u.getName(), u.getRole(), unitCode, maySignIn(u), DEMO_EMAILS.contains(u.getEmail()), u.getCreatedAt());
+    }
+
+    /** Somebody who left. It counts at once, whatever tokens they still have. */
+    @Transactional
+    public Account setAccess(UUID userId, boolean open, AuthPrincipal actor) {
+        AppUser u = userRepo.findByIdForUpdate(userId).orElseThrow(() -> new IllegalArgumentException("Account not found"));
+        if (u.getId().equals(actor.userId())) throw new IllegalStateException("You cannot close your own account");
+        refuseDemoAccount(u);
+        u.setClosedAt(open ? null : Instant.now());
+        if (!open) sessions.endAll(userId);
+        recordAudit(actor.email(), open ? "account.reopened" : "account.closed", "user", u.getEmail(), u.getRole());
+        return account(u, toDto(u).unitCode());
     }
 
     /** Role and lease come from the database, so that a change counts at once. */
     public Optional<AuthPrincipal> parseAccessToken(String token) {
-        return userOf(token, "access").map(u -> new AuthPrincipal(u.getId(), u.getEmail(), u.getRole(), u.getLeaseId()));
-    }
-
-    private Optional<AppUser> userOf(String token, String kind) {
         return AuthCrypto.verifyJwt(token, props.jwtSecret())
-                .filter(c -> kind.equals(c.kind()))
-                .flatMap(c -> userRepo.findById(UUID.fromString(c.sub())))
-                .filter(this::maySignIn);
+                .flatMap(c -> sessions.userOf(c.sid()))
+                .flatMap(userRepo::findById)
+                .filter(this::maySignIn)
+                .map(u -> new AuthPrincipal(u.getId(), u.getEmail(), u.getRole(), u.getLeaseId()));
     }
 
     public UserDto me(UUID userId) {

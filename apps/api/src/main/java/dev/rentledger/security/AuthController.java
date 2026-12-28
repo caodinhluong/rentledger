@@ -23,7 +23,8 @@ public class AuthController {
             @NotBlank @Size(max = 40) String inviteCode
     ) {}
     public record LoginRequest(@NotBlank @Size(max = 250) String email, @NotBlank @Size(max = 200) String password) {}
-    public record RefreshRequest(@NotBlank String refreshToken) {}
+    public record RefreshRequest(@NotBlank @Size(max = 2000) String refreshToken) {}
+    public record PasswordRequest(@NotBlank @Size(max = 200) String currentPassword, @NotNull @Size(min = 8, max = 200) String newPassword) {}
     public record InviteRequest(@NotNull @Pattern(regexp = "TENANT|ACCOUNTANT") String role, UUID leaseId) {}
     public record RedeemRequest(@NotBlank @Size(max = 40) String inviteCode) {}
 
@@ -44,13 +45,51 @@ public class AuthController {
     }
 
     @PostMapping("/v1/auth/login")
-    public AuthService.AuthTokens login(@Valid @RequestBody LoginRequest req) {
-        return authService.login(req.email(), req.password());
+    public AuthService.AuthTokens login(@Valid @RequestBody LoginRequest req, HttpServletRequest request) {
+        return authService.login(req.email(), req.password(), request.getRemoteAddr());
     }
 
     @PostMapping("/v1/auth/refresh")
     public AuthService.AuthTokens refresh(@Valid @RequestBody RefreshRequest req) {
         return authService.refresh(req.refreshToken());
+    }
+
+    /** With the refresh token, because the access token may have expired. Says nothing about whether there was such a session. */
+    @PostMapping("/v1/auth/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logout(@Valid @RequestBody RefreshRequest req) {
+        authService.logout(req.refreshToken());
+    }
+
+    @PostMapping("/v1/auth/logout-everywhere")
+    @RequireRole("TENANT")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logoutEverywhere(HttpServletRequest request) {
+        authService.logoutEverywhere(principal(request).userId());
+    }
+
+    @PostMapping("/v1/auth/password")
+    @RequireRole("TENANT")
+    public AuthService.AuthTokens changePassword(@Valid @RequestBody PasswordRequest req, HttpServletRequest request) {
+        return authService.changePassword(principal(request).userId(), req.currentPassword(), req.newPassword(), request.getRemoteAddr());
+    }
+
+    @GetMapping("/v1/accounts")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> accounts() {
+        return Map.of("accounts", authService.accounts());
+    }
+
+    @PostMapping("/v1/accounts/{id}/close")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> closeAccount(@PathVariable UUID id, HttpServletRequest request) {
+        return Map.of("account", authService.setAccess(id, false, principal(request)));
+    }
+
+    @PostMapping("/v1/accounts/{id}/reopen")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> reopenAccount(@PathVariable UUID id, HttpServletRequest request) {
+        return Map.of("account", authService.setAccess(id, true, principal(request)));
     }
 
     @GetMapping("/v1/auth/me")

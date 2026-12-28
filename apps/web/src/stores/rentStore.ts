@@ -3,6 +3,7 @@ import { ref, computed } from 'vue';
 import {
   api,
   canRole,
+  onSessionEnd,
   tokenStore,
   type AuditLogItem,
   type AuthUser,
@@ -15,6 +16,8 @@ import {
 export const useRentStore = defineStore('rentledger', () => {
   const user = ref<AuthUser | null>(null);
   const authChecked = ref(false);
+  /** Why the sign-in page is shown, when nobody asked for it. */
+  const signInNotice = ref('');
   /** Demo accounts and simulated transfers exist. */
   const demo = ref(false);
   const buildings = ref<BuildingItem[]>([]);
@@ -47,8 +50,11 @@ export const useRentStore = defineStore('rentledger', () => {
       const res = await api.me();
       user.value = res.user;
       await bootstrap();
-    } catch {
-      tokenStore.clear();
+    } catch (err) {
+      // Without an answer the tokens may still be good
+      if (tokenStore.getAccess()) {
+        signInNotice.value = `RentLedger does not answer (${err instanceof Error ? err.message : 'unknown error'}). Reload the page in a moment.`;
+      }
       user.value = null;
     } finally {
       authChecked.value = true;
@@ -57,13 +63,35 @@ export const useRentStore = defineStore('rentledger', () => {
 
   async function setAuthenticated(u: AuthUser) {
     user.value = u;
+    signInNotice.value = '';
     selectedInvoiceId.value = '';
     lastRecon.value = null;
     await bootstrap();
   }
 
+  const tokensAreMine = () => tokenStore.getUser() === user.value?.id;
+
   function logout() {
-    tokenStore.clear();
+    const refreshToken = tokensAreMine() ? tokenStore.getRefresh() : null;
+    // This window is signed out in any case. Without an answer the session ends by itself after a week
+    if (refreshToken) void api.logout(refreshToken).catch(() => {});
+    leave();
+  }
+
+  onSessionEnd(() => {
+    if (user.value) signInNotice.value = 'Your session has ended. Please sign in again.';
+    leave();
+  });
+
+  // Somebody signed out or in in another tab. This one follows, so that nobody works with the rights of another person
+  window.addEventListener('storage', () => {
+    if (!user.value || tokensAreMine()) return;
+    leave();
+    void checkSession();
+  });
+
+  function leave() {
+    if (tokensAreMine()) tokenStore.clear();
     user.value = null;
     buildings.value = [];
     activeBuildingId.value = '';
@@ -158,6 +186,7 @@ export const useRentStore = defineStore('rentledger', () => {
   return {
     user,
     authChecked,
+    signInNotice,
     demo,
     buildings,
     activeBuildingId,
@@ -172,6 +201,7 @@ export const useRentStore = defineStore('rentledger', () => {
     checkSession,
     setAuthenticated,
     logout,
+    leave,
     bootstrap,
     refreshOverview,
     simulatePayment,

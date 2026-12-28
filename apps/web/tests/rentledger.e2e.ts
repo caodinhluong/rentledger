@@ -44,7 +44,7 @@ async function run() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
-    console.log('[E2E 1/5] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
+    console.log('[E2E 1/6] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
     await page.goto(WEB_URL, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /Tenant Demo \(P302\)/i }).click();
     await page.getByTestId('tenant-isolation-badge').waitFor({ timeout: 15_000 });
@@ -66,7 +66,7 @@ async function run() {
     assert.ok(landlordInvoiceCount >= 6, `Landlord should see all seeded invoices, saw ${landlordInvoiceCount}`);
     console.log('  -> PASS: Tenant P302 isolation & Landlord RBAC verified.');
 
-    console.log('[E2E 2/5] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
+    console.log('[E2E 2/6] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
     await page.getByRole('button', { name: /Issue Monthly Bill/i }).click();
     const p101 = page.getByLabel('Apartment Lease').locator('option').filter({ hasText: 'P101' });
     await page.getByLabel('Apartment Lease').selectOption(await p101.getAttribute('value'));
@@ -102,7 +102,7 @@ async function run() {
     );
     console.log('  -> PASS: EVN Bill, Dynamic VietQR, Partial, Overpayment (Acc 2100), and Idempotent Replay verified.');
 
-    console.log('[E2E 3/5] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
+    console.log('[E2E 3/6] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
     await page.getByRole('button', { name: /Send Unmatched Transfer/i }).click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="last-recon-banner"]')?.textContent?.includes('outcome=UNMATCHED'),
@@ -112,8 +112,26 @@ async function run() {
     // Switch to Reconciliation Queue & manually match the first unmatched event!
     await page.getByRole('button', { name: /Reconciliation Queue/i }).click();
     await page.getByTestId('unmatched-event-row').first().waitFor({ timeout: 10_000 });
-    await page.getByRole('button', { name: /Match & Post Journal/i }).first().click();
-    await page.getByTestId('manual-match-notice').waitFor({ timeout: 10_000 });
+    // Nothing is chosen in advance. The first choice is wrong and gets undone
+    const match = page.getByRole('button', { name: /Match & Post Journal/i }).first();
+    assert.equal(await match.isDisabled(), true, 'No invoice may be chosen in advance');
+    const pickAndMatch = async () => {
+      await page.getByTestId('unmatched-event-row').first().locator('select').selectOption({ index: 1 });
+      await match.click();
+      await page.getByTestId('manual-match-notice').waitFor({ timeout: 10_000 });
+      return /-> (RL\w+)/.exec((await page.getByTestId('manual-match-notice').textContent()) ?? '')?.[1] ?? '';
+    };
+    const waitingBefore = await page.getByTestId('unmatched-event-row').count();
+    const wrongInvoice = await pickAndMatch();
+    await page.getByRole('button', { name: /Invoices & VietQR/i }).click();
+    await page.getByTestId('invoice-row').filter({ hasText: wrongInvoice }).click();
+    await page.getByRole('button', { name: /Not for this invoice/i }).first().click();
+    await page.getByLabel(/Why it is not for this invoice/i).fill('another room');
+    await page.getByRole('button', { name: /Put it back in the queue/i }).click();
+    await page.getByText(/waits in the Reconciliation Queue again/i).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: /Reconciliation Queue/i }).first().click();
+    assert.equal(await page.getByTestId('unmatched-event-row').count(), waitingBefore, 'The transfer must wait again');
+    await pickAndMatch();
 
     // Switch back to Invoices, filter UNPAID, select first UNPAID invoice, and Void via Reversal JE!
     await page.getByRole('button', { name: /Invoices & VietQR/i }).click();
@@ -170,7 +188,7 @@ async function run() {
 
     console.log('  -> PASS: Manual Match, Void Reversal JE, 8-Account Balanced Trial Balance & CSV verified!');
 
-    console.log('[E2E 4/5] New Lease -> Invitation Code -> New Tenant sees only that lease...');
+    console.log('[E2E 4/6] New Lease -> Invitation Code -> New Tenant sees only that lease...');
     const unit = `E${Date.now().toString().slice(-6)}`;
     await page.getByRole('button', { name: /Leases & Deposits/i }).click();
     const leaseForm = page.locator('form').filter({ hasText: 'Onboard New Apartment Lease' });
@@ -223,7 +241,7 @@ async function run() {
 
     console.log('  -> PASS: Invitation, the scope of a new tenant and the way to a next lease verified.');
 
-    console.log('[E2E 5/5] New bank account -> on every open invoice...');
+    console.log('[E2E 5/6] New bank account -> on every open invoice...');
     await page.getByRole('button', { name: 'Sign out' }).click();
     await page.getByRole('button', { name: /Landlord Demo/i }).click();
     const oldQr = await page.getByTestId('vietqr-img').getAttribute('src', { timeout: 15_000 });
@@ -253,8 +271,32 @@ async function run() {
     await save(before);
     console.log('  -> PASS: The new account is in every open QR code.');
 
+    console.log('[E2E 6/6] The landlord closes an account -> its open window is signed out...');
+    const theirs = await (await browser.newContext()).newPage();
+    await theirs.goto(WEB_URL, { waitUntil: 'networkidle' });
+    await theirs.locator('form input').nth(0).fill(`${unit.toLowerCase()}@example.test`);
+    await theirs.locator('form input').nth(1).fill('a password for this test');
+    await theirs.locator('form button[type=submit]').click();
+    await theirs.getByRole('button', { name: 'Account', exact: true }).click();
+    await theirs.getByLabel('Current password').fill('a password for this test');
+    await theirs.getByLabel(/New password/).fill('the next password');
+    await theirs.getByRole('button', { name: 'Change the password' }).click();
+    await theirs.getByTestId('account-notice').filter({ hasText: 'changed' }).waitFor({ timeout: 10_000 });
+
+    await page.getByRole('button', { name: 'Account', exact: true }).click();
+    const person = page.getByTestId('account-row').filter({ hasText: `${unit.toLowerCase()}@example.test` });
+    await person.getByRole('button', { name: 'Close', exact: true }).click();
+    await person.getByRole('button', { name: 'Yes, close it' }).click();
+    await page.getByTestId('account-notice').filter({ hasText: 'cannot sign in any more' }).waitFor({ timeout: 10_000 });
+    await theirs.getByRole('button', { name: 'Change the password' }).waitFor();
+    await theirs.getByLabel('Current password').fill('the next password');
+    await theirs.getByLabel(/New password/).fill('one more password');
+    await theirs.getByRole('button', { name: 'Change the password' }).click();
+    await theirs.getByTestId('sign-in-notice').filter({ hasText: 'session has ended' }).waitFor({ timeout: 10_000 });
+    console.log('  -> PASS: A new password works, and a closed account is out at once.');
+
     await ctx.close();
-    console.log('\n[RENTLEDGER E2E ALL 5 REAL BROWSER JOURNEYS PASSED!]');
+    console.log('\n[RENTLEDGER E2E ALL 6 REAL BROWSER JOURNEYS PASSED!]');
   } finally {
     await browser.close();
   }

@@ -15,6 +15,8 @@ public final class CsvExportEngine {
 
     private static String csvCell(Object val) {
         String s = val == null ? "" : String.valueOf(val);
+        // A spreadsheet would run it as a formula
+        if (!s.isEmpty() && "=+-@\t\r".indexOf(s.charAt(0)) >= 0) s = "'" + s;
         if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
             return "\"" + s.replace("\"", "\"\"") + "\"";
         }

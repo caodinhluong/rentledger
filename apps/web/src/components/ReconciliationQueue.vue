@@ -20,8 +20,9 @@ const openInvoices = computed(() =>
   props.invoices.filter((i) => i.status === 'UNPAID' || i.status === 'PARTIALLY_PAID'),
 );
 
+/** Nothing until somebody has chosen, and nothing any more when that invoice is paid. */
 function getChosenInvoiceId(eventId: string): string {
-  return selectedTarget.value[eventId] || openInvoices.value[0]?.id || '';
+  return openInvoices.value.find((i) => i.id === selectedTarget.value[eventId])?.id ?? '';
 }
 
 async function handleMatch(eventId: string) {
@@ -138,13 +139,14 @@ async function handleReturn(ev: BankWebhookItem) {
             class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
             @change="selectedTarget[ev.id] = ($event.target as HTMLSelectElement).value"
           >
+            <option value="" disabled>Choose the invoice</option>
             <option v-for="inv in openInvoices" :key="inv.id" :value="inv.id">
               {{ inv.unitCode }} — {{ inv.referenceCode }} (Due {{ formatVnd(inv.amountDueVnd) }})
             </option>
           </select>
           <button
             type="button"
-            :disabled="busyId === ev.id || openInvoices.length === 0"
+            :disabled="busyId === ev.id || !getChosenInvoiceId(ev.id)"
             class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
             @click="handleMatch(ev.id)"
           >

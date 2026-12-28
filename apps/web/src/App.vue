@@ -19,6 +19,7 @@ import {
   Repeat,
   Scale,
   ShieldCheck,
+  UserCog,
   Zap,
 } from 'lucide-vue-next';
 import { api, canRole, daysInMonth, formatVnd, type TierBreakdown } from './api';
@@ -28,9 +29,11 @@ import ReconciliationQueue from './components/ReconciliationQueue.vue';
 import LeasesDepositView from './components/LeasesDepositView.vue';
 import FirstSteps from './components/FirstSteps.vue';
 import BuildingForm from './components/BuildingForm.vue';
+import AccountPanel from './components/AccountPanel.vue';
+import InvoiceTransfers from './components/InvoiceTransfers.vue';
 
 const store = useRentStore();
-const activeTab = ref<'invoices' | 'queue' | 'leases' | 'ledger' | 'issue' | 'building'>('invoices');
+const activeTab = ref<'invoices' | 'queue' | 'leases' | 'ledger' | 'issue' | 'building' | 'account'>('invoices');
 /** The next person in this window may not have the tab of the one before. */
 watch(() => store.user?.id, () => (activeTab.value = 'invoices'));
 const statusFilter = ref<'ALL' | 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'VOIDED'>('ALL');
@@ -158,6 +161,12 @@ async function handleLateFee() {
   }
 }
 
+async function onMatchUndone(notice: string) {
+  actionError.value = '';
+  actionNotice.value = notice;
+  await store.refreshOverview();
+}
+
 async function handleVoidInvoice() {
   if (!store.selectedInvoice) return;
   busy.value = true;
@@ -229,7 +238,7 @@ async function submitNewInvoice() {
     Checking RentLedger session...
   </div>
 
-  <AuthGate v-else-if="!store.user" :demo="store.demo" @authenticated="(u) => store.setAuthenticated(u)" />
+  <AuthGate v-else-if="!store.user" :demo="store.demo" :notice="store.signInNotice" @authenticated="(u) => store.setAuthenticated(u)" />
 
   <div v-else class="min-h-screen bg-[#070b13] text-slate-100">
     <!-- Header -->
@@ -243,7 +252,7 @@ async function submitNewInvoice() {
             <div class="flex items-center gap-2">
               <span class="font-semibold tracking-tight text-white">RentLedger</span>
               <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                v2.2
+                v2.3
               </span>
               <span
                 v-if="store.user.role === 'TENANT'"
@@ -360,6 +369,14 @@ async function submitNewInvoice() {
         >
           <Building2 class="h-3.5 w-3.5" /> Building
         </button>
+        <button
+          type="button"
+          class="shrink-0 inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium"
+          :class="activeTab === 'account' ? 'border-emerald-400 text-emerald-300' : 'border-transparent text-slate-400 hover:text-slate-200'"
+          @click="activeTab = 'account'"
+        >
+          <UserCog class="h-3.5 w-3.5" /> Account
+        </button>
       </div>
     </header>
 
@@ -368,13 +385,16 @@ async function submitNewInvoice() {
         {{ store.error }}
       </div>
 
+      <!-- TAB 7: OWN ACCOUNT, AND THE PEOPLE (Landlord). Also without a building or a lease -->
+      <AccountPanel v-if="activeTab === 'account'" :key="store.user.id" :user="store.user" @signed-out="store.leave()" />
+
       <FirstSteps
-        v-if="needsFirstSteps"
+        v-else-if="needsFirstSteps"
         :role="store.user.role"
         @done="store.checkSession()"
       />
 
-      <template v-if="store.overview">
+      <template v-if="store.overview && activeTab !== 'account'">
         <!-- KPI Strip -->
         <section class="grid grid-cols-2 lg:grid-cols-5 gap-4">
           <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
@@ -592,6 +612,13 @@ async function submitNewInvoice() {
                   <Ban class="h-3.5 w-3.5" /> Void Invoice (Reversal JE)
                 </button>
               </div>
+
+              <InvoiceTransfers
+                v-if="isAccountant"
+                :invoice="store.selectedInvoice"
+                :user-role="store.user.role"
+                @undone="onMatchUndone"
+              />
 
               <!-- Bank Webhook Simulator (Accountant / Landlord) -->
               <div v-if="isAccountant && store.demo" class="border-t border-slate-800 pt-4 space-y-2.5">

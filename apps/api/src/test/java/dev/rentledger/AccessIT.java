@@ -12,15 +12,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class AccessIT extends ApiTestSupport {
 
-    private String invite(String landlord, String role, String leaseId) {
-        Map<String, Object> body = new HashMap<>();
-        body.put("role", role);
-        body.put("leaseId", leaseId);
-        Reply reply = post("/v1/invitations", landlord, body);
-        assertThat(reply.status()).isEqualTo(201);
-        return reply.body().get("code").asText();
-    }
-
     private Reply register(String code) {
         Map<String, Object> body = new HashMap<>(Map.of("name", "New person", "email", unique("p") + "@example.test", "password", "a long password"));
         body.put("inviteCode", code);

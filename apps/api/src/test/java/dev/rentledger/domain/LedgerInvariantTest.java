@@ -46,5 +46,8 @@ class LedgerInvariantTest {
         assertThat(csv).contains("PostedAt,EventType,ExternalRef");
         assertThat(csv).contains("\"Bill, Unit P101\"");
         assertThat(csv).contains("BALANCED=true,4000000,4000000");
+
+        je.setExternalRef("=HYPERLINK(1)");
+        assertThat(CsvExportEngine.buildLedgerCsv(List.of(je), tb)).contains(",'=HYPERLINK(1),").doesNotContain(",=");
     }
 }

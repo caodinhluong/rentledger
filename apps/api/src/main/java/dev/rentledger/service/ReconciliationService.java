@@ -187,9 +187,70 @@ public class ReconciliationService {
         return webhookRepo.save(event);
     }
 
-    private BankWebhookEvent lockWaiting(UUID eventId) {
-        BankWebhookEvent event = webhookRepo.findByIdForUpdate(eventId)
+    /**
+     * The transfer paid for something else: it waits again, as if nobody had recognised it.
+     * The invoice may belong to a settled lease. Then its debt is open again, and the deposit is gone already.
+     */
+    @Transactional
+    public BankWebhookEvent undoMatch(UUID eventId, String reason, String actorEmail) {
+        BankWebhookEvent event = lock(eventId);
+        if (event.getMatchedInvoiceId() == null) {
+            throw new IllegalStateException("Transfer " + event.getExternalTxId() + " is not matched (" + event.getOutcome() + ")");
+        }
+        LeaseLocks.Locked locked = locks.invoice(event.getMatchedInvoiceId());
+        Invoice invoice = locked.invoice();
+        UnitLease lease = locked.lease();
+        long credit = event.getOverpaymentVnd();
+        long applied = event.getAmountVnd() - credit;
+        if (credit > lease.getCreditBalanceVnd()) {
+            throw new IllegalStateException(credit + " VND of this transfer became credit of " + lease.getUnitCode()
+                    + ", and " + lease.getCreditBalanceVnd() + " VND of credit is left. The rest was used or paid back");
+        }
+
+        JournalEntry je = new JournalEntry();
+        je.setBuildingId(invoice.getBuildingId());
+        je.setInvoiceId(invoice.getId());
+        je.setEventType("MATCH_UNDONE");
+        je.setExternalRef(event.getExternalTxId());
+        je.setDescription("Bank transfer " + event.getExternalTxId() + " was not for " + invoice.getReferenceCode()
+                + " (" + invoice.getUnitCode() + "): " + reason.trim());
+        if (applied > 0L) {
+            invoice.takeBackPayment(applied);
+            buildingRepo.findById(invoice.getBuildingId()).ifPresent(invoice::refreshQr);
+            invoiceRepo.save(invoice);
+            je.addLine(LedgerService.ACC_AR, "Accounts Receivable", applied, 0L);
+        }
+        if (credit > 0L) {
+            lease.setCreditBalanceVnd(lease.getCreditBalanceVnd() - credit);
+            leaseRepo.save(lease);
+            je.addLine(LedgerService.ACC_TENANT_CREDIT, "Tenant Advance Credit Liability", credit, 0L);
+        }
+        je.addLine(LedgerService.ACC_UNIDENTIFIED, "Unidentified Transfers", 0L, event.getAmountVnd());
+        ledgerService.postBalanced(je);
+
+        event.setOutcome("UNMATCHED");
+        event.setMatchedInvoiceId(null);
+        event.setBuildingId(invoice.getBuildingId());
+        event.setExtractedRefCode(VietQrGenerator.extractReferenceCode(event.getRawMemo()).orElse(null));
+        event.setOverpaymentVnd(0L);
+        event.setManuallyMatchedBy(null);
+        event.setMatchedAt(null);
+        authService.recordAudit(actorEmail, "webhook.match_undone", "webhook", event.getExternalTxId(),
+                event.getAmountVnd() + " VND was matched to " + invoice.getReferenceCode() + ": " + reason.trim());
+        return webhookRepo.save(event);
+    }
+
+    public List<BankWebhookEvent> transfersOf(UUID invoiceId) {
+        return webhookRepo.findByMatchedInvoiceIdOrderByReceivedAtDesc(invoiceId);
+    }
+
+    private BankWebhookEvent lock(UUID eventId) {
+        return webhookRepo.findByIdForUpdate(eventId)
                 .orElseThrow(() -> new IllegalArgumentException("Webhook event not found: " + eventId));
+    }
+
+    private BankWebhookEvent lockWaiting(UUID eventId) {
+        BankWebhookEvent event = lock(eventId);
         if (!"UNMATCHED".equals(event.getOutcome())) {
             throw new IllegalStateException("Webhook event " + event.getExternalTxId() + " is already reconciled (" + event.getOutcome() + ")");
         }
