@@ -1,6 +1,6 @@
 # RentLedger — Tóm tắt điều hành
 
-> **Cập nhật 2026-12-28:** đợt 1 đã xong, xem [05-ket-qua-nang-cap-dot-1.md](05-ket-qua-nang-cap-dot-1.md). Phần dưới mô tả dự án **trước** khi nâng cấp.
+> **Cập nhật 2026-12-28:** đợt 1 và đợt 2 đã xong, xem [05](05-ket-qua-nang-cap-dot-1.md) và [06](06-ket-qua-nang-cap-dot-2.md). Phần dưới mô tả dự án **trước** khi nâng cấp.
 
 - **Ngày phân tích:** 2026-12-26
 - **Commit đã phân tích:** `c998e21` (nhánh hiện tại, 2 commit trong lịch sử)
@@ -49,3 +49,4 @@ Về bản chất đây là **bản demo một toà nhà, một tổ chức**: k
 | [03-cong-nghe.md](03-cong-nghe.md) | Bảng công nghệ kèm phiên bản, đánh giá cách dùng, dependency thừa, chiến lược kiểm thử và kết quả chạy, CI/CD, biến môi trường |
 | [04-danh-gia-va-lo-trinh-nang-cap.md](04-danh-gia-va-lo-trinh-nang-cap.md) | Đối chiếu README ↔ mã, danh sách lỗi và rủi ro có mã số, nợ kỹ thuật, lộ trình 3 đợt, top 5 việc làm trước |
 | [05-ket-qua-nang-cap-dot-1.md](05-ket-qua-nang-cap-dot-1.md) | Kết quả đợt 1: cài đặt, mã mời, ràng buộc sổ cái, tất toán cọc, kiểm tra dữ liệu nhập; bằng chứng và phần chưa làm |
+| [06-ket-qua-nang-cap-dot-2.md](06-ket-qua-nang-cap-dot-2.md) | Kết quả đợt 2: biểu mẫu hợp đồng, tiền chưa khớp và tiền trả lại, hạn trả và phí trễ hạn, sửa toà nhà |

@@ -59,7 +59,9 @@ Vì tắt demo thì không còn dữ liệu mẫu, đợt này thêm phần tố
 4. `DEMO=1` bật demo nửa vời. Nay chỉ nhận `true` hoặc `false`.
 5. Tiền về sau khi tất toán hiện là "phải trả lại", nhưng chưa có thao tác ghi sổ việc trả. Để lại cho đợt sau.
 
-**Chưa kiểm tra:** workflow CI mới chưa chạy trên GitHub, và `make test-java-all` chưa chạy nguyên lệnh (bộ test của nó đã chạy theo cách khác).
+**CI trên GitHub:** cả 3 job đều đạt ở commit `34de4bd`, trước khi gộp vào `main` (`e2d996f`).
+
+**Chưa kiểm tra:** `make test-java-all` chưa chạy nguyên lệnh (bộ test của nó đã chạy theo cách khác).
 
 ## 5. Cần làm khi nâng cấp từ bản 2.0
 
@@ -70,6 +72,8 @@ Vì tắt demo thì không còn dữ liệu mẫu, đợt này thêm phần tố
 5. Gửi mã mời cho từng người thuê. Tài khoản cũ vẫn đăng nhập được nhưng chưa gắn hợp đồng nào, vì phòng ngày trước là do họ tự khai.
 
 ## 6. Chưa làm
+
+> Các mục về tiền chưa khớp, tiền trả lại, phí trễ hạn, biểu mẫu hợp đồng và sửa toà nhà đã xong ở [đợt 2](06-ket-qua-nang-cap-dot-2.md).
 
 - **Chỉ nên dùng cho một chủ nhà** (SEC-03): kế toán và chủ nhà nào cũng thấy mọi toà nhà.
 - Tiền về chưa khớp vẫn chưa vào sổ (BUG-06). Chưa ghi sổ được việc trả lại tiền về sau tất toán. Phí trễ hạn chưa có ngày đến hạn và trần tổng (BUG-07).
