@@ -27,9 +27,12 @@ import AuthGate from './components/AuthGate.vue';
 import ReconciliationQueue from './components/ReconciliationQueue.vue';
 import LeasesDepositView from './components/LeasesDepositView.vue';
 import FirstSteps from './components/FirstSteps.vue';
+import BuildingForm from './components/BuildingForm.vue';
 
 const store = useRentStore();
-const activeTab = ref<'invoices' | 'queue' | 'leases' | 'ledger' | 'issue'>('invoices');
+const activeTab = ref<'invoices' | 'queue' | 'leases' | 'ledger' | 'issue' | 'building'>('invoices');
+/** The next person in this window may not have the tab of the one before. */
+watch(() => store.user?.id, () => (activeTab.value = 'invoices'));
 const statusFilter = ref<'ALL' | 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'VOIDED'>('ALL');
 const qrDataUrl = ref('');
 const busy = ref(false);
@@ -38,13 +41,15 @@ const actionError = ref('');
 
 // Issue new invoice form state
 const formLeaseId = ref('');
-const formPeriod = ref('2027-01');
+const formPeriod = ref(new Date().toLocaleDateString('sv').slice(0, 7));
 /** Empty: the whole month. */
 const formDaysOccupied = ref<number | ''>('');
 const formDaysInMonth = computed(() => daysInMonth(formPeriod.value));
-const formElecMeter = ref(0);
-const formWaterMeter = ref(0);
+/** Empty until somebody has read the meter. */
+const formElecMeter = ref<number | ''>('');
+const formWaterMeter = ref<number | ''>('');
 const formAutoApplyCredit = ref(true);
+const formLease = computed(() => store.overview?.leases.find((l) => l.id === formLeaseId.value));
 const issueMessage = ref('');
 const ledgerError = ref('');
 
@@ -85,9 +90,8 @@ watch(
 watch(
   () => store.overview?.leases,
   (leases) => {
-    if (leases && leases.length > 0 && !formLeaseId.value) {
-      const firstActive = leases.find((l) => l.active) || leases[0]!;
-      selectLeaseForForm(firstActive.id);
+    if (leases && !formLease.value?.active) {
+      selectLeaseForForm(leases.find((l) => l.active)?.id ?? '');
     }
   },
   { immediate: true },
@@ -95,11 +99,8 @@ watch(
 
 function selectLeaseForForm(leaseId: string) {
   formLeaseId.value = leaseId;
-  const lease = store.overview?.leases.find((l) => l.id === leaseId);
-  if (lease) {
-    formElecMeter.value = lease.lastElecMeter + 245;
-    formWaterMeter.value = lease.lastWaterMeter + 9;
-  }
+  formElecMeter.value = '';
+  formWaterMeter.value = '';
 }
 
 const elecTiers = computed<TierBreakdown[]>(() => {
@@ -147,9 +148,9 @@ async function handleLateFee() {
   actionError.value = '';
   actionNotice.value = '';
   try {
-    const res = await api.applyLateFee(store.selectedInvoice.id, 5);
+    const res = await api.applyLateFee(store.selectedInvoice.id);
     await store.refreshOverview();
-    actionNotice.value = `Assessed 5-day late fee (${formatVnd(res.invoice.lateFeeVnd)}) on ${res.invoice.referenceCode} & regenerated VietQR.`;
+    actionNotice.value = `Late fee on this invoice is now ${formatVnd(res.invoice.lateFeeVnd)}: ${res.invoice.referenceCode}, with a new VietQR.`;
   } catch (err) {
     actionError.value = err instanceof Error ? err.message : 'Late fee failed';
   } finally {
@@ -198,7 +199,7 @@ async function downloadCsv() {
 }
 
 async function submitNewInvoice() {
-  if (!formLeaseId.value) return;
+  if (!formLeaseId.value || formElecMeter.value === '' || formWaterMeter.value === '') return;
   busy.value = true;
   issueMessage.value = '';
   try {
@@ -212,6 +213,7 @@ async function submitNewInvoice() {
     });
     await store.refreshOverview();
     store.selectedInvoiceId = res.invoice.id;
+    selectLeaseForForm(formLeaseId.value);
     issueMessage.value = `Issued ${res.invoice.referenceCode} (${formatVnd(res.invoice.totalAmountVnd)}, credit applied: ${formatVnd(res.invoice.creditAppliedVnd)}).`;
     activeTab.value = 'invoices';
   } catch (err) {
@@ -241,7 +243,7 @@ async function submitNewInvoice() {
             <div class="flex items-center gap-2">
               <span class="font-semibold tracking-tight text-white">RentLedger</span>
               <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                v2.1
+                v2.2
               </span>
               <span
                 v-if="store.user.role === 'TENANT'"
@@ -252,7 +254,7 @@ async function submitNewInvoice() {
               </span>
             </div>
             <p class="text-[11px] text-slate-400">
-              EVN 6-Tier Billing · EMVCo VietQR · 7-Account Double-Entry Ledger
+              EVN 6-Tier Billing · EMVCo VietQR · 8-Account Double-Entry Ledger
             </p>
           </div>
         </div>
@@ -348,6 +350,15 @@ async function submitNewInvoice() {
           @click="activeTab = 'issue'"
         >
           <PlusCircle class="h-3.5 w-3.5" /> Issue Monthly Bill
+        </button>
+        <button
+          v-if="isLandlord"
+          type="button"
+          class="shrink-0 inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium"
+          :class="activeTab === 'building' ? 'border-emerald-400 text-emerald-300' : 'border-transparent text-slate-400 hover:text-slate-200'"
+          @click="activeTab = 'building'"
+        >
+          <Building2 class="h-3.5 w-3.5" /> Building
         </button>
       </div>
     </header>
@@ -467,6 +478,9 @@ async function submitNewInvoice() {
                     <span v-if="inv.amountDueVnd > 0 && inv.paidAmountVnd > 0" class="font-mono text-[10px] text-amber-300">
                       Due {{ formatVnd(inv.amountDueVnd) }}
                     </span>
+                    <span v-if="inv.daysOverdue > 0" class="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+                      {{ inv.daysOverdue }}d late
+                    </span>
                     <span
                       class="rounded px-2 py-0.5 font-mono text-[10px] font-semibold"
                       :class="{
@@ -497,6 +511,14 @@ async function submitNewInvoice() {
                   </h3>
                   <div class="font-mono text-xs text-slate-300">
                     Ref: <strong class="text-amber-300">{{ store.selectedInvoice.referenceCode }}</strong>
+                  </div>
+                  <div
+                    data-testid="selected-due-date"
+                    class="text-xs"
+                    :class="store.selectedInvoice.daysOverdue > 0 ? 'text-rose-300' : 'text-slate-400'"
+                  >
+                    Pay by {{ store.selectedInvoice.dueDate }}
+                    <span v-if="store.selectedInvoice.daysOverdue > 0">· {{ store.selectedInvoice.daysOverdue }} days late</span>
                   </div>
                   <div class="pt-2 space-y-1 text-xs">
                     <div class="flex justify-between">
@@ -552,13 +574,13 @@ async function submitNewInvoice() {
                   <Coins class="h-3.5 w-3.5" /> Apply Credit ({{ formatVnd(selectedLease.creditBalanceVnd) }})
                 </button>
                 <button
-                  v-if="store.selectedInvoice.amountDueVnd > 0"
+                  v-if="store.selectedInvoice.lateFeeChargeableVnd > 0"
                   type="button"
                   :disabled="busy"
                   class="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
                   @click="handleLateFee()"
                 >
-                  <Percent class="h-3.5 w-3.5" /> Assess 5d Late Fee
+                  <Percent class="h-3.5 w-3.5" /> Charge Late Fee ({{ formatVnd(store.selectedInvoice.lateFeeChargeableVnd) }}, {{ store.selectedInvoice.daysOverdue }} days late)
                 </button>
                 <button
                   v-if="isLandlord && store.selectedInvoice.status === 'UNPAID' && store.selectedInvoice.paidAmountVnd === 0"
@@ -669,6 +691,7 @@ async function submitNewInvoice() {
           <ReconciliationQueue
             :unmatched="store.overview.unmatchedWebhooks"
             :invoices="store.overview.invoices"
+            :user-role="store.user.role"
             @matched="store.refreshOverview()"
           />
         </section>
@@ -688,7 +711,7 @@ async function submitNewInvoice() {
         <section v-if="activeTab === 'ledger' && isAccountant" class="space-y-5">
           <div class="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-3">
-              <span class="text-sm font-semibold text-white">Live 7-Account Trial Balance (Double-Entry Proof)</span>
+              <span class="text-sm font-semibold text-white">Live 8-Account Trial Balance (Double-Entry Proof)</span>
               <div class="flex items-center gap-3">
                 <span class="inline-flex items-center gap-1 font-mono text-xs text-emerald-300">
                   <CheckCircle2 class="h-3.5 w-3.5" />
@@ -706,8 +729,9 @@ async function submitNewInvoice() {
             </div>
             <p v-if="ledgerError" role="alert" class="px-5 py-2 text-xs text-rose-300">{{ ledgerError }}</p>
             <p v-if="!store.overview.integrity.ok" data-testid="integrity-warning" role="alert" class="border-b border-rose-500/40 bg-rose-950/40 px-5 py-2.5 text-xs text-rose-200">
-              The ledger does not agree with invoices and leases. Receivables {{ formatVnd(store.overview.integrity.receivableDiffVnd) }}, tenant credit
-              {{ formatVnd(store.overview.integrity.creditDiffVnd) }}, deposits {{ formatVnd(store.overview.integrity.depositDiffVnd) }}. Compare the
+              The ledger does not agree with invoices, leases and waiting transfers. Receivables {{ formatVnd(store.overview.integrity.receivableDiffVnd) }}, tenant credit
+              {{ formatVnd(store.overview.integrity.creditDiffVnd) }}, deposits {{ formatVnd(store.overview.integrity.depositDiffVnd) }}, waiting transfers
+              {{ formatVnd(store.overview.integrity.unidentifiedDiffVnd) }}. Compare the
               payments with your bank statement before you settle or bill anything else.
             </p>
             <table class="w-full text-left text-xs">
@@ -792,7 +816,7 @@ async function submitNewInvoice() {
           <h3 class="text-sm font-semibold text-white">
             Issue Monthly Invoice (EVN 6-Tier + Proration + Auto-Credit 2100 + VietQR)
           </h3>
-          <div class="space-y-3 text-xs">
+          <form class="space-y-3 text-xs" @submit.prevent="submitNewInvoice()">
             <div>
               <label class="block text-slate-400 mb-1">Active Apartment Lease</label>
               <select
@@ -812,8 +836,8 @@ async function submitNewInvoice() {
             </div>
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-400 mb-1">Billing Period (YYYY-MM)</label>
-                <input v-model="formPeriod" type="month" required class="[color-scheme:dark] w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
+                <label for="billing-period" class="block text-slate-400 mb-1">Billing Period (YYYY-MM)</label>
+                <input id="billing-period" v-model="formPeriod" type="month" required class="[color-scheme:dark] w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
               </div>
               <div>
                 <label class="block text-slate-400 mb-1">Days Occupied (empty: all {{ formDaysInMonth }})</label>
@@ -822,12 +846,12 @@ async function submitNewInvoice() {
             </div>
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="block text-slate-400 mb-1">New Electricity Meter (kWh)</label>
-                <input v-model.number="formElecMeter" type="number" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
+                <label for="new-elec" class="block text-slate-400 mb-1">New Electricity Meter (kWh)</label>
+                <input id="new-elec" v-model.number="formElecMeter" required type="number" :min="formLease?.lastElecMeter" :placeholder="`before: ${formLease?.lastElecMeter ?? ''}`" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
               </div>
               <div>
-                <label class="block text-slate-400 mb-1">New Water Meter (m³)</label>
-                <input v-model.number="formWaterMeter" type="number" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
+                <label for="new-water" class="block text-slate-400 mb-1">New Water Meter (m³)</label>
+                <input id="new-water" v-model.number="formWaterMeter" required type="number" :min="formLease?.lastWaterMeter" :placeholder="`before: ${formLease?.lastWaterMeter ?? ''}`" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
               </div>
             </div>
             <label class="flex items-center gap-2 text-slate-300">
@@ -835,15 +859,19 @@ async function submitNewInvoice() {
               Auto-apply tenant's Account 2100 advance credit balance (if any)
             </label>
             <button
-              type="button"
+              type="submit"
               :disabled="busy"
               class="w-full rounded-lg bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-              @click="submitNewInvoice()"
             >
               Calculate EVN Tiers, Generate VietQR &amp; Post Ledger Entry
             </button>
             <p v-if="issueMessage" class="font-mono text-emerald-300">{{ issueMessage }}</p>
-          </div>
+          </form>
+        </section>
+
+        <!-- TAB 6: BUILDING AND BANK ACCOUNT (Landlord) -->
+        <section v-if="activeTab === 'building' && isLandlord" class="max-w-2xl rounded-xl border border-slate-800 bg-slate-900/60 p-6">
+          <BuildingForm :key="store.overview.building.id" :building="store.overview.building" @saved="store.refreshOverview()" />
         </section>
       </template>
     </main>

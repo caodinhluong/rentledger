@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -90,7 +91,7 @@ public class BillingService {
         if (!lease.isActive()) {
             throw new IllegalArgumentException("Cannot bill an inactive/settled lease (" + lease.getUnitCode() + ")");
         }
-        Building building = buildingRepo.findById(lease.getBuildingId())
+        Building building = buildingRepo.findByIdForShare(lease.getBuildingId())
                 .orElseThrow(() -> new IllegalArgumentException("Building not found"));
 
         if (invoiceRepo.existsByLeaseIdAndBillingPeriodAndKindAndStatusNot(lease.getId(), req.billingPeriod(), "MONTHLY", "VOIDED")) {
@@ -154,6 +155,7 @@ public class BillingService {
         inv.setTotalAmountVnd(calc.totalVnd());
         inv.setPaidAmountVnd(0L);
         inv.setStatus("UNPAID");
+        inv.setDueDate(LocalDate.now(Invoice.HOUSE_TIME).plusDays(building.getPaymentTermDays()));
         inv.refreshQr(building);
 
         Invoice saved = invoiceRepo.save(inv);
@@ -272,19 +274,27 @@ public class BillingService {
     /**
      * Applies an overdue late fee to an open invoice (DR 1200 AR / CR 4300 Late Fee Revenue)
      * and regenerates the dynamic VietQR with the updated balance due.
+     * Without an amount it is the fee for the days since the due date, less what was charged before.
+     * Another amount is possible up to the most that the rule ever allows for this debt.
      */
     @Transactional
-    public Invoice applyLateFee(UUID invoiceId, Integer daysOverdue, Long customFeeVnd, String actorEmail) {
-        if (daysOverdue == null && customFeeVnd == null) {
-            throw new IllegalArgumentException("daysOverdue or customFeeVnd is required");
-        }
+    public Invoice applyLateFee(UUID invoiceId, Long customFeeVnd, String actorEmail) {
         Invoice inv = locks.invoice(invoiceId).invoice();
         if (!inv.isOpen()) {
             throw new IllegalStateException("Cannot apply late fee to a " + inv.getStatus() + " invoice");
         }
-        long fee = customFeeVnd != null
-                ? customFeeVnd
-                : BillingEngine.computeLateFeeVnd(inv.getAmountDueVnd(), daysOverdue);
+        int days = inv.getDaysOverdue();
+        if (days == 0) {
+            throw new IllegalStateException("Invoice " + inv.getReferenceCode() + " is due on " + inv.getDueDate() + " and not late yet");
+        }
+        long most = inv.lateFeeUpTo(BillingEngine.LATE_FEE_MAX_DAYS);
+        long fee = customFeeVnd != null ? customFeeVnd : inv.getLateFeeChargeableVnd();
+        if (fee == 0L || most == 0L) {
+            throw new IllegalStateException("No further late fee on " + inv.getReferenceCode() + " today, " + inv.getLateFeeVnd() + " VND are charged already");
+        }
+        if (fee > most) {
+            throw new IllegalArgumentException("At most " + most + " VND can still be charged as a late fee on " + inv.getReferenceCode());
+        }
 
         inv.setLateFeeVnd(inv.getLateFeeVnd() + fee);
         inv.setTotalAmountVnd(inv.getTotalAmountVnd() + fee);
@@ -299,13 +309,13 @@ public class BillingService {
         je.setInvoiceId(inv.getId());
         je.setEventType("LATE_FEE_ASSESSED");
         je.setExternalRef(inv.getReferenceCode() + "-LF");
-        je.setDescription("Overdue late fee (" + fee + " VND) assessed on " + inv.getReferenceCode());
+        je.setDescription("Late fee (" + fee + " VND, " + days + " days overdue) assessed on " + inv.getReferenceCode());
         je.addLine(LedgerService.ACC_AR, "Accounts Receivable", fee, 0L);
         je.addLine(LedgerService.ACC_FEE_REVENUE, "Late Fee & Damage Recovery Revenue", 0L, fee);
         ledgerService.postBalanced(je);
 
         authService.recordAudit(actorEmail, "invoice.late_fee_applied", "invoice", inv.getReferenceCode(),
-                "Assessed late fee " + fee + " VND");
+                "Assessed late fee " + fee + " VND after " + days + " days");
         return saved;
     }
 

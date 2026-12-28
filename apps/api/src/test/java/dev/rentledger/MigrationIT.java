@@ -80,6 +80,19 @@ class MigrationIT {
                 "2026-11 UNPAID MONTHLY", "2026-12 PARTIALLY_PAID MONTHLY", "2027-01 PAID MONTHLY", "2027-01 VOIDED MONTHLY");
         assertThat(jdbc.queryForMap("SELECT unit_code, lease_id FROM app_users")).containsEntry("unit_code", "P1").containsEntry("lease_id", null);
         assertThat(jdbc.queryForObject("SELECT external_tx_id FROM bank_webhook_events", String.class)).isEqualTo("FT1");
+        assertThat(jdbc.queryForList("SELECT DISTINCT due_date - (issued_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date FROM invoices", Integer.class)).containsExactly(5);
+        assertThat(jdbc.queryForList("""
+            SELECT l.account_code || ' ' || l.debit_vnd || ' ' || l.credit_vnd FROM journal_lines l
+            JOIN journal_entries e ON e.id = l.entry_id JOIN bank_webhook_events t ON t.external_tx_id = e.external_ref AND t.building_id = e.building_id
+            ORDER BY 1""", String.class)).containsExactly("1100 5 0", "2190 0 5");
+    }
+
+    @Test
+    void aTransferFromBeforeTheFirstBuildingStaysAsItIs() {
+        jdbc.execute("TRUNCATE invoices, unit_leases, buildings CASCADE");
+        upgrade();
+        assertThat(jdbc.queryForMap("SELECT outcome, building_id FROM bank_webhook_events")).containsEntry("outcome", "UNMATCHED").containsEntry("building_id", null);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM journal_entries", Integer.class)).isZero();
     }
 
     /** A settlement of the earlier release: 70 of deposit, 100 of damage. */

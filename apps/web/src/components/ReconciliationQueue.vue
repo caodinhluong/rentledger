@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { AlertCircle, CheckCircle2, Link2 } from 'lucide-vue-next';
-import { api, formatVnd, type BankWebhookItem, type InvoiceItem } from '../api';
+import { AlertCircle, CheckCircle2, Link2, Undo2 } from 'lucide-vue-next';
+import { api, canRole, formatVnd, type BankWebhookItem, type InvoiceItem, type UserRole } from '../api';
 
 const props = defineProps<{
   unmatched: BankWebhookItem[];
   invoices: InvoiceItem[];
+  userRole?: UserRole;
 }>();
 
 const emit = defineEmits<{ matched: [] }>();
@@ -39,6 +40,31 @@ async function handleMatch(eventId: string) {
     busyId.value = null;
   }
 }
+
+/** The transfer that is about to be taken out, and why. */
+const returning = ref('');
+const reason = ref('');
+
+function startReturn(eventId: string) {
+  returning.value = eventId;
+  reason.value = '';
+}
+
+async function handleReturn(ev: BankWebhookItem) {
+  busyId.value = ev.id;
+  error.value = '';
+  notice.value = '';
+  try {
+    await api.returnTransfer(ev.id, reason.value);
+    notice.value = `Took ${ev.externalTxId} (${formatVnd(ev.amountVnd)}) out of the ledger: ${reason.value}`;
+    returning.value = '';
+    emit('matched');
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'That did not work';
+  } finally {
+    busyId.value = null;
+  }
+}
 </script>
 
 <template>
@@ -49,7 +75,7 @@ async function handleMatch(eventId: string) {
           Unmatched Bank Transfers — Manual Reconciliation Queue
         </h3>
         <p class="text-xs text-slate-400">
-          When tenants omit the canonical RL... memo code, accountants match transfers manually under PESSIMISTIC_WRITE locks.
+          When tenants omit the canonical RL... memo code, the money waits on account 2190 until somebody matches it.
         </p>
       </div>
       <span class="rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1 font-mono text-xs font-bold text-amber-200">
@@ -124,7 +150,39 @@ async function handleMatch(eventId: string) {
           >
             <Link2 class="h-3.5 w-3.5" /> Match &amp; Post Journal
           </button>
+          <button
+            v-if="canRole(userRole, 'LANDLORD') && returning !== ev.id"
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            @click="startReturn(ev.id)"
+          >
+            <Undo2 class="h-3.5 w-3.5" /> Not for an invoice
+          </button>
         </div>
+        <form
+          v-if="returning === ev.id"
+          data-testid="return-form"
+          class="w-full space-y-2 border-t border-slate-800 pt-3 text-xs"
+          @submit.prevent="handleReturn(ev)"
+        >
+          <p class="text-slate-400">
+            For money that went back to the sender, or that has nothing to do with the rent. This only books it (DR 2190 / CR 1100) and cannot be undone.
+          </p>
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              v-model.trim="reason"
+              required
+              maxlength="500"
+              aria-label="Why it is taken out"
+              placeholder="Why, for example: sent back on 5 January"
+              class="min-w-[240px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-white"
+            />
+            <button type="submit" :disabled="busyId === ev.id" class="rounded-lg bg-amber-500 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50">
+              Take it out of the ledger
+            </button>
+            <button type="button" class="text-slate-400 hover:text-white" @click="returning = ''">Cancel</button>
+          </div>
+        </form>
       </div>
     </div>
   </div>

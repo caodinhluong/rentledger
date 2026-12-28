@@ -27,14 +27,16 @@ public class ReconciliationService {
             @NotBlank @Size(max = 200) @Pattern(regexp = "\\P{Cntrl}*", message = "must not contain control characters") String externalTxId,
             @Size(max = 50) String bankCode,
             @Positive @Max(1_000_000_000_000L) long amountVnd,
-            String memo
+            String memo,
+            /** Where the money arrived. Tells the building of a transfer without a reference code. A hint: whatever it holds is accepted. */
+            Object accountNo
     ) {
         /** PostgreSQL cannot store NUL, and a transfer must not get lost over its memo. */
         public BankWebhookPayload {
             bankCode = bankCode == null ? null : bankCode.replace("\0", "");
             memo = memo == null ? null : memo.replace("\0", "");
         }
-}
+    }
 
     public record ReconciliationResult(
             boolean deduplicated,
@@ -91,7 +93,7 @@ public class ReconciliationService {
         if (existing.isPresent()) {
             BankWebhookEvent prev = existing.get();
             long remaining = 0L;
-            String status = "UNMATCHED";
+            String status = prev.getOutcome();
             if (prev.getMatchedInvoiceId() != null) {
                 Invoice inv = invoiceRepo.findById(prev.getMatchedInvoiceId()).orElse(null);
                 if (inv != null) {
@@ -129,6 +131,13 @@ public class ReconciliationService {
         if (locked.isEmpty()) {
             event.setOutcome("UNMATCHED");
             event.setOverpaymentVnd(0L);
+            receivingBuilding(payload.accountNo()).ifPresent(b -> {
+                event.setBuildingId(b.getId());
+                JournalEntry je = suspenseEntry(event, "TRANSFER_UNMATCHED", "Bank transfer " + externalTxId + " waits for its invoice");
+                je.addLine(LedgerService.ACC_CASH, "Bank Operating Cash", event.getAmountVnd(), 0L);
+                je.addLine(LedgerService.ACC_UNIDENTIFIED, "Unidentified Transfers", 0L, event.getAmountVnd());
+                ledgerService.postBalanced(je);
+            });
             webhookRepo.save(event);
             return new ReconciliationResult(
                     false, "UNMATCHED", externalTxId, extractedRef.orElse(null),
@@ -145,12 +154,7 @@ public class ReconciliationService {
      */
     @Transactional
     public ReconciliationResult manualMatchUnmatchedWebhook(UUID eventId, UUID invoiceId, String actorEmail) {
-        BankWebhookEvent event = webhookRepo.findByIdForUpdate(eventId)
-                .orElseThrow(() -> new IllegalArgumentException("Webhook event not found: " + eventId));
-        if (!"UNMATCHED".equals(event.getOutcome())) {
-            throw new IllegalStateException("Webhook event " + event.getExternalTxId() + " is already reconciled (" + event.getOutcome() + ")");
-        }
-
+        BankWebhookEvent event = lockWaiting(eventId);
         LeaseLocks.Locked locked = locks.invoice(invoiceId);
         Invoice invoice = locked.invoice();
         if ("VOIDED".equals(invoice.getStatus())) {
@@ -166,6 +170,52 @@ public class ReconciliationService {
                 "Matched " + event.getAmountVnd() + " VND to invoice " + invoice.getReferenceCode()
         );
         return res;
+    }
+
+    /** Money that pays for nothing here: it went back to the sender, or it is private money on the same account. */
+    @Transactional
+    public BankWebhookEvent returnUnmatchedTransfer(UUID eventId, String reason, String actorEmail) {
+        BankWebhookEvent event = lockWaiting(eventId);
+        if (event.getBuildingId() != null) {
+            releaseFromSuspense(event, "TRANSFER_RETURNED", "Bank transfer " + event.getExternalTxId() + " taken out: " + reason.trim());
+        }
+        event.setOutcome("RETURNED");
+        event.setManuallyMatchedBy(actorEmail);
+        event.setMatchedAt(Instant.now());
+        authService.recordAudit(actorEmail, "webhook.returned", "webhook", event.getExternalTxId(),
+                event.getAmountVnd() + " VND: " + reason.trim());
+        return webhookRepo.save(event);
+    }
+
+    private BankWebhookEvent lockWaiting(UUID eventId) {
+        BankWebhookEvent event = webhookRepo.findByIdForUpdate(eventId)
+                .orElseThrow(() -> new IllegalArgumentException("Webhook event not found: " + eventId));
+        if (!"UNMATCHED".equals(event.getOutcome())) {
+            throw new IllegalStateException("Webhook event " + event.getExternalTxId() + " is already reconciled (" + event.getOutcome() + ")");
+        }
+        return event;
+    }
+
+    /** Without a known account it is the first building. Matching the transfer moves the money if that was wrong. */
+    private Optional<Building> receivingBuilding(Object accountNo) {
+        List<Building> all = buildingRepo.findAllByOrderByCreatedAtAsc();
+        return all.stream().filter(b -> b.getBankAccountNo().equals(String.valueOf(accountNo))).findFirst().or(() -> all.stream().findFirst());
+    }
+
+    private static JournalEntry suspenseEntry(BankWebhookEvent event, String type, String description) {
+        JournalEntry je = new JournalEntry();
+        je.setBuildingId(event.getBuildingId());
+        je.setEventType(type);
+        je.setExternalRef(event.getExternalTxId());
+        je.setDescription(description);
+        return je;
+    }
+
+    private void releaseFromSuspense(BankWebhookEvent event, String type, String description) {
+        JournalEntry je = suspenseEntry(event, type, description);
+        je.addLine(LedgerService.ACC_UNIDENTIFIED, "Unidentified Transfers", event.getAmountVnd(), 0L);
+        je.addLine(LedgerService.ACC_CASH, "Bank Operating Cash", 0L, event.getAmountVnd());
+        ledgerService.postBalanced(je);
     }
 
     public List<BankWebhookEvent> listUnmatched() {
@@ -203,6 +253,13 @@ public class ReconciliationService {
             leaseRepo.save(lease);
         }
 
+        // The money of a waiting transfer is in the ledger already, perhaps in that of another building
+        boolean waitsHere = invoice.getBuildingId().equals(event.getBuildingId());
+        if (event.getBuildingId() != null && !waitsHere) {
+            releaseFromSuspense(event, "TRANSFER_REASSIGNED",
+                    "Bank transfer " + event.getExternalTxId() + " belongs to another building (" + invoice.getReferenceCode() + ")");
+        }
+
         // Post balanced Double-Entry Accounting Journal Entry
         JournalEntry je = new JournalEntry();
         je.setBuildingId(invoice.getBuildingId());
@@ -218,7 +275,11 @@ public class ReconciliationService {
                         + event.getExternalTxId() + " reconciled to " + invoice.getReferenceCode()
                         + " (" + invoice.getUnitCode() + ")"
         );
-        je.addLine(LedgerService.ACC_CASH, "Bank Operating Cash", event.getAmountVnd(), 0L);
+        if (waitsHere) {
+            je.addLine(LedgerService.ACC_UNIDENTIFIED, "Unidentified Transfers", event.getAmountVnd(), 0L);
+        } else {
+            je.addLine(LedgerService.ACC_CASH, "Bank Operating Cash", event.getAmountVnd(), 0L);
+        }
         if (appliedToInvoice > 0) {
             je.addLine(LedgerService.ACC_AR, "Accounts Receivable", 0L, appliedToInvoice);
         }

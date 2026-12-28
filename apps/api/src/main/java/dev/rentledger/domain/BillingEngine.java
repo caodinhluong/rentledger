@@ -72,19 +72,23 @@ public final class BillingEngine {
                 .longValueExact();
     }
 
+    /** After this many days a late fee does not grow any more. */
+    public static final int LATE_FEE_MAX_DAYS = 10;
+
     /**
-     * Computes overdue late fee: 1% per overdue day capped at 10%, rounded to nearest 1,000 VND, min 50,000 VND.
+     * Overdue late fee: 1% per overdue day capped at 10%, rounded to nearest 1,000 VND, min 50,000 VND,
+     * and never more than the debt itself.
      */
     public static long computeLateFeeVnd(long amountDueVnd, int daysOverdue) {
         if (amountDueVnd <= 0 || daysOverdue <= 0) return 0L;
-        int cappedDays = Math.min(10, daysOverdue);
+        int cappedDays = Math.min(LATE_FEE_MAX_DAYS, daysOverdue);
         BigDecimal pct = BigDecimal.valueOf(cappedDays).divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
         long raw = BigDecimal.valueOf(amountDueVnd)
                 .multiply(pct)
                 .divide(BigDecimal.valueOf(1000), 0, RoundingMode.HALF_UP)
                 .multiply(BigDecimal.valueOf(1000))
                 .longValueExact();
-        return Math.max(50_000L, raw);
+        return Math.min(amountDueVnd, Math.max(50_000L, raw));
     }
 
     public static InvoiceCalculation calculateMonthlyBill(

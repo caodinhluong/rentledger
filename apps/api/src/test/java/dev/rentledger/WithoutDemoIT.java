@@ -46,6 +46,19 @@ class WithoutDemoIT extends ApiTestSupport {
         assertThat(overview.get("leases")).isEmpty();
         assertThat(overview.get("integrity").get("ok").asBoolean()).isTrue();
 
+        // A transfer from before the first building is in no ledger yet. Matching it books it
+        String tx = unique("EARLY");
+        jdbc.update("""
+                INSERT INTO bank_webhook_events (id, external_tx_id, bank_code, amount_vnd, raw_memo, outcome, overpayment_vnd, received_at)
+                VALUES (gen_random_uuid(), ?, 'MB', 1000000, 'tien phong', 'UNMATCHED', 0, now())""", tx);
+        Map<String, Object> lease = leaseRequest(unique("E"), 0);
+        lease.put("buildingId", id);
+        String leaseId = post("/v1/leases", owner, lease).body().get("lease").get("id").asText();
+        String invoice = newInvoice(owner, leaseId, "2027-01").get("id").asText();
+        String event = jdbc.queryForObject("SELECT id::text FROM bank_webhook_events WHERE external_tx_id = ?", String.class, tx);
+        assertThat(post("/v1/webhooks/" + event + "/manual-match", owner, Map.of("invoiceId", invoice)).status()).isEqualTo(200);
+        assertThat(integrity(owner, id).get("ok").asBoolean()).isTrue();
+
         for (Map.Entry<String, Object> wrong : Map.<String, Object>of("bankBin", "97043", "bankAccountNo", "12 34", "name", " ").entrySet()) {
             Map<String, Object> bad = new HashMap<>(building);
             bad.put(wrong.getKey(), wrong.getValue());

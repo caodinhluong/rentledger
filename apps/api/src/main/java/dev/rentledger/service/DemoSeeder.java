@@ -4,12 +4,17 @@ import dev.rentledger.entity.Building;
 import dev.rentledger.entity.Invoice;
 import dev.rentledger.entity.UnitLease;
 import dev.rentledger.repo.BuildingRepository;
+import dev.rentledger.repo.InvoiceRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
 import dev.rentledger.security.AuthService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 
 /** Sample data and accounts with public passwords. */
 @Component
@@ -22,6 +27,7 @@ public class DemoSeeder implements ApplicationRunner {
     private final ReconciliationService reconciliationService;
     private final AuthService authService;
     private final UnitLeaseRepository leaseRepo;
+    private final InvoiceRepository invoiceRepo;
 
     public DemoSeeder(
             BuildingRepository buildingRepo,
@@ -29,7 +35,8 @@ public class DemoSeeder implements ApplicationRunner {
             BillingService billingService,
             ReconciliationService reconciliationService,
             AuthService authService,
-            UnitLeaseRepository leaseRepo
+            UnitLeaseRepository leaseRepo,
+            InvoiceRepository invoiceRepo
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseService = leaseService;
@@ -37,6 +44,7 @@ public class DemoSeeder implements ApplicationRunner {
         this.reconciliationService = reconciliationService;
         this.authService = authService;
         this.leaseRepo = leaseRepo;
+        this.invoiceRepo = invoiceRepo;
     }
 
     @Override
@@ -92,19 +100,26 @@ public class DemoSeeder implements ApplicationRunner {
                     savedLease.getId(), "2026-12", r.days(), null, r.newE(), r.newW(), true
             ), "system");
 
+            if ("P202".equals(r.code())) { // one that is late, to show the late fee
+                inv.setIssuedAt(Instant.now().minus(10, ChronoUnit.DAYS));
+                inv.setDueDate(LocalDate.now(Invoice.HOUSE_TIME).minusDays(5));
+                invoiceRepo.save(inv);
+            }
             if ("FULL".equals(r.payMode())) {
                 reconciliationService.reconcileBankTransfer(new ReconciliationService.BankWebhookPayload(
                         "FT202612SEED00" + txSeq,
                         "MB",
                         inv.getTotalAmountVnd(),
-                        "MBVCB." + r.tenant().toUpperCase() + " thanh toan tien phong " + inv.getReferenceCode()
+                        "MBVCB." + r.tenant().toUpperCase() + " thanh toan tien phong " + inv.getReferenceCode(),
+                        null
                 ));
             } else if ("PARTIAL".equals(r.payMode())) {
                 reconciliationService.reconcileBankTransfer(new ReconciliationService.BankWebhookPayload(
                         "FT202612SEED00" + txSeq,
                         "VCB",
                         2_500_000L,
-                        "VCB.CHUYEN KHOAN DOT 1 " + inv.getReferenceCode()
+                        "VCB.CHUYEN KHOAN DOT 1 " + inv.getReferenceCode(),
+                        null
                 ));
             }
             txSeq++;
@@ -115,7 +130,8 @@ public class DemoSeeder implements ApplicationRunner {
                 "FT202612UNMATCHED01",
                 "TCB",
                 1_200_000L,
-                "TCB EM KIET CHUYEN TIEN PHONG THANG 12"
+                "TCB EM KIET CHUYEN TIEN PHONG THANG 12",
+                null
         ));
     }
 }

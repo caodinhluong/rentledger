@@ -13,6 +13,9 @@ import java.util.UUID;
 public interface UnitLeaseRepository extends JpaRepository<UnitLease, UUID> {
     List<UnitLease> findByBuildingIdOrderByUnitCodeAsc(UUID buildingId);
 
+    @Query("SELECT l.id FROM UnitLease l WHERE l.buildingId = :buildingId")
+    List<UUID> findIdsOfBuilding(@Param("buildingId") UUID buildingId);
+
     Optional<UnitLease> findByBuildingIdAndUnitCodeAndActiveTrue(UUID buildingId, String unitCode);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

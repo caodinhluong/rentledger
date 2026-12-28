@@ -30,4 +30,8 @@ public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT i FROM Invoice i WHERE i.leaseId = :leaseId AND i.status IN ('UNPAID', 'PARTIALLY_PAID') ORDER BY i.billingPeriod, i.id")
     List<Invoice> findOpenForUpdate(@Param("leaseId") UUID leaseId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT i FROM Invoice i WHERE i.buildingId = :buildingId AND i.status IN ('UNPAID', 'PARTIALLY_PAID') ORDER BY i.id")
+    List<Invoice> findOpenOfBuildingForUpdate(@Param("buildingId") UUID buildingId);
 }

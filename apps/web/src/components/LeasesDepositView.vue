@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { DoorOpen, PlusCircle, ShieldCheck, UserPlus } from 'lucide-vue-next';
-import { api, canRole, formatVnd, type InvoiceItem, type LeaseItem, type UserRole } from '../api';
+import { DoorOpen, PlusCircle, ShieldCheck, Undo2, UserPlus } from 'lucide-vue-next';
+import { api, canRole, formatVnd, type InvoiceItem, type LeaseItem, type NewLease, type UserRole } from '../api';
 
 const props = defineProps<{
   buildingId: string;
@@ -15,19 +15,34 @@ const emit = defineEmits<{ updated: [] }>();
 const isLandlord = computed(() => canRole(props.userRole, 'LANDLORD'));
 
 // New Lease state
-const unitCode = ref('P401');
-const tenantName = ref('');
-const tenantPhone = ref('0909123456');
-const occupants = ref(2);
-const monthlyRentVnd = ref(4_500_000);
-const securityDepositVnd = ref(4_500_000);
-const initialElecMeter = ref(100);
-const initialWaterMeter = ref(10);
+const INPUT = 'w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-white';
+const leaseFields = [
+  { key: 'unitCode', label: 'Unit Code', type: 'text', maxlength: 20 },
+  { key: 'tenantName', label: 'Tenant Name', type: 'text', maxlength: 120 },
+  { key: 'tenantPhone', label: 'Tenant Phone (optional)', type: 'tel', maxlength: 30, optional: true },
+  { key: 'occupants', label: 'People in the unit', type: 'number', min: 1, max: 50 },
+  { key: 'monthlyRentVnd', label: 'Monthly Rent (VND)', type: 'number', min: 1 },
+  { key: 'securityDepositVnd', label: 'Security Deposit (2200)', type: 'number', min: 0 },
+  { key: 'initialElecMeter', label: 'Electricity meter now (kWh)', type: 'number', min: 0 },
+  { key: 'initialWaterMeter', label: 'Water meter now (m³)', type: 'number', min: 0 },
+] as const;
+type LeaseForm = Record<(typeof leaseFields)[number]['key'], string | number>;
+/** Empty, so that nothing goes into a contract that nobody typed. */
+const emptyLease = () => Object.fromEntries(leaseFields.map((f) => [f.key, ''])) as LeaseForm;
+const newLease = ref(emptyLease());
 
 // Move-out settlement state
-const settlingLease = ref<LeaseItem | null>(null);
-const damageFeeVnd = ref(200_000);
-const settleNote = ref('Standard move-out inspection');
+const settlingId = ref('');
+const settlingLease = computed(() => props.leases.find((l) => l.id === settlingId.value));
+/** Empty until somebody has looked at the unit. There is no way back after a settlement. */
+const damageFeeVnd = ref<number | ''>('');
+const settleNote = ref('');
+
+// Credit that goes back to the tenant
+const repaying = ref<LeaseItem | null>(null);
+const repayVnd = ref<number | ''>('');
+const repayNote = ref('');
+
 const busy = ref(false);
 const notice = ref('');
 const error = ref('');
@@ -42,11 +57,12 @@ const settlementPreview = computed(() => {
   if (!settlingLease.value) return null;
   const pool = settlingLease.value.securityDepositVnd + settlingLease.value.creditBalanceVnd;
   const openAr = openArForLease(settlingLease.value.id);
-  const claims = openAr + Math.max(0, damageFeeVnd.value);
+  const damage = Math.max(0, damageFeeVnd.value || 0);
+  const claims = openAr + damage;
   return {
     pool,
     openAr,
-    damage: Math.max(0, damageFeeVnd.value),
+    damage,
     refund: Math.max(0, pool - claims),
     owed: Math.max(0, claims - pool),
   };
@@ -73,24 +89,16 @@ async function invite(lease: LeaseItem | null) {
 }
 
 async function submitNewLease() {
-  if (!tenantName.value.trim()) return;
   busy.value = true;
   error.value = '';
   notice.value = '';
   try {
     const res = await api.createLease({
       buildingId: props.buildingId,
-      unitCode: unitCode.value,
-      tenantName: tenantName.value,
-      tenantPhone: tenantPhone.value,
-      occupants: occupants.value,
-      monthlyRentVnd: monthlyRentVnd.value,
-      securityDepositVnd: securityDepositVnd.value,
-      initialElecMeter: initialElecMeter.value,
-      initialWaterMeter: initialWaterMeter.value,
+      ...(newLease.value as NewLease),
     });
     notice.value = `Created lease ${res.lease.unitCode} & posted Account 2200 Security Deposit (${formatVnd(res.lease.securityDepositVnd)}).`;
-    tenantName.value = '';
+    newLease.value = emptyLease();
     emit('updated');
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Failed to create lease';
@@ -100,17 +108,46 @@ async function submitNewLease() {
 }
 
 async function confirmSettlement() {
-  if (!settlingLease.value) return;
+  if (!settlingLease.value || damageFeeVnd.value === '') return;
   busy.value = true;
   error.value = '';
   notice.value = '';
   try {
     const res = await api.settleDeposit(settlingLease.value.id, damageFeeVnd.value, settleNote.value);
     notice.value = `Settled ${res.unitCode}: Deposit released ${formatVnd(res.depositReleasedVnd)}, AR deducted ${formatVnd(res.unpaidArDeductedVnd)}, Cash refund ${formatVnd(res.cashRefundedToTenantVnd)}.`;
-    settlingLease.value = null;
+    settlingId.value = '';
     emit('updated');
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Deposit settlement failed';
+  } finally {
+    busy.value = false;
+  }
+}
+
+function startSettlement(lease: LeaseItem) {
+  damageFeeVnd.value = '';
+  settleNote.value = '';
+  settlingId.value = lease.id;
+}
+
+function startRepayment(lease: LeaseItem) {
+  repayVnd.value = lease.creditBalanceVnd;
+  repayNote.value = '';
+  repaying.value = lease;
+}
+
+async function confirmRepayment() {
+  if (!repaying.value || !repayVnd.value) return;
+  busy.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    const res = await api.repayCredit(repaying.value.id, repayVnd.value, repayNote.value);
+    notice.value = `Booked ${formatVnd(repayVnd.value)} back to ${res.lease.tenantName} (${res.lease.unitCode}). Credit left: ${formatVnd(res.lease.creditBalanceVnd)}.`;
+    repaying.value = null;
+    emit('updated');
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'The repayment was not booked';
   } finally {
     busy.value = false;
   }
@@ -214,43 +251,76 @@ async function confirmSettlement() {
           v-if="isLandlord && l.active"
           type="button"
           class="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20"
-          @click="settlingLease = l"
+          @click="startSettlement(l)"
         >
           <DoorOpen class="h-3.5 w-3.5" /> Move-Out Deposit Settlement
         </button>
+        <button
+          v-if="isLandlord && l.creditBalanceVnd > 0 && repaying?.id !== l.id"
+          type="button"
+          class="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/20"
+          @click="startRepayment(l)"
+        >
+          <Undo2 class="h-3.5 w-3.5" /> Pay the credit back
+        </button>
+        <form
+          v-if="repaying?.id === l.id"
+          data-testid="repay-form"
+          class="space-y-2 rounded-lg border border-sky-500/40 bg-slate-950 p-3 text-xs"
+          @submit.prevent="confirmRepayment"
+        >
+          <label class="block space-y-1 text-slate-400">
+            <span>Amount that you paid back (VND)</span>
+            <input v-model.number="repayVnd" required type="number" min="1" :max="l.creditBalanceVnd" :class="[INPUT, 'font-mono']" />
+          </label>
+          <label class="block space-y-1 text-slate-400">
+            <span>Note (optional)</span>
+            <input v-model="repayNote" maxlength="500" :class="INPUT" />
+          </label>
+          <p class="text-slate-500">This only books the payment (DR 2100 / CR 1100). Send the money yourself.</p>
+          <div class="flex gap-3">
+            <button type="submit" :disabled="busy" class="rounded-lg bg-sky-500 px-3 py-1.5 font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-50">
+              Book the repayment
+            </button>
+            <button type="button" class="text-slate-400 hover:text-white" @click="repaying = null">Cancel</button>
+          </div>
+        </form>
       </div>
     </div>
 
     <!-- Settlement Preview Modal Card -->
-    <div
+    <form
       v-if="settlingLease && settlementPreview"
       data-testid="deposit-settlement-panel"
       class="rounded-xl border border-amber-500/40 bg-slate-950 p-5 space-y-4"
+      @submit.prevent="confirmSettlement"
     >
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2 text-sm font-semibold text-amber-200">
           <ShieldCheck class="h-4 w-4" />
           Move-Out Security Deposit Settlement — {{ settlingLease.unitCode }} ({{ settlingLease.tenantName }})
         </div>
-        <button type="button" class="text-xs text-slate-400 hover:text-white" @click="settlingLease = null">
+        <button type="button" class="text-xs text-slate-400 hover:text-white" @click="settlingId = ''">
           Cancel
         </button>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
         <div>
-          <label class="block text-slate-400 mb-1">Damage / Cleaning Deduction (VND)</label>
+          <label for="damage-fee" class="block text-slate-400 mb-1">Damage / Cleaning Deduction (VND, 0 if there is none)</label>
           <input
+            id="damage-fee"
             v-model.number="damageFeeVnd"
             type="number"
+            required
             min="0"
-            step="50000"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-white"
           />
         </div>
         <div>
-          <label class="block text-slate-400 mb-1">Inspection Note</label>
+          <label for="settle-note" class="block text-slate-400 mb-1">Inspection Note</label>
           <input
+            id="settle-note"
             v-model="settleNote"
             type="text"
             class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
@@ -280,14 +350,13 @@ async function confirmSettlement() {
       </div>
 
       <button
-        type="button"
+        type="submit"
         :disabled="busy"
         class="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
-        @click="confirmSettlement"
       >
         Confirm Settlement &amp; Post Balanced Journal Entry
       </button>
-    </div>
+    </form>
 
     <!-- Onboard New Lease (Landlord) -->
     <form
@@ -300,22 +369,19 @@ async function confirmSettlement() {
         Onboard New Apartment Lease (Posts DR 1100 / CR 2200 Deposit)
       </div>
       <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-        <div>
-          <label class="block text-slate-400 mb-1">Unit Code</label>
-          <input v-model="unitCode" required class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-white" />
-        </div>
-        <div>
-          <label class="block text-slate-400 mb-1">Tenant Name</label>
-          <input v-model="tenantName" required placeholder="Tran Minh Duc" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-white" />
-        </div>
-        <div>
-          <label class="block text-slate-400 mb-1">Monthly Rent (VND)</label>
-          <input v-model.number="monthlyRentVnd" type="number" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-white" />
-        </div>
-        <div>
-          <label class="block text-slate-400 mb-1">Security Deposit (2200)</label>
-          <input v-model.number="securityDepositVnd" type="number" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-white" />
-        </div>
+        <label v-for="f in leaseFields" :key="f.key" class="block space-y-1 text-slate-400">
+          <span>{{ f.label }}</span>
+          <input
+            v-if="f.type === 'number'"
+            v-model.number="newLease[f.key]"
+            required
+            type="number"
+            :min="f.min"
+            :max="'max' in f ? f.max : undefined"
+            :class="[INPUT, 'font-mono']"
+          />
+          <input v-else v-model.trim="newLease[f.key]" :required="!('optional' in f)" :type="f.type" :maxlength="f.maxlength" :class="INPUT" />
+        </label>
       </div>
       <button
         type="submit"

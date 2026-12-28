@@ -44,7 +44,7 @@ async function run() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
-    console.log('[E2E 1/4] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
+    console.log('[E2E 1/5] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
     await page.goto(WEB_URL, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /Tenant Demo \(P302\)/i }).click();
     await page.getByTestId('tenant-isolation-badge').waitFor({ timeout: 15_000 });
@@ -66,8 +66,17 @@ async function run() {
     assert.ok(landlordInvoiceCount >= 6, `Landlord should see all seeded invoices, saw ${landlordInvoiceCount}`);
     console.log('  -> PASS: Tenant P302 isolation & Landlord RBAC verified.');
 
-    console.log('[E2E 2/4] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
+    console.log('[E2E 2/5] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
     await page.getByRole('button', { name: /Issue Monthly Bill/i }).click();
+    const p101 = page.getByLabel('Apartment Lease').locator('option').filter({ hasText: 'P101' });
+    await page.getByLabel('Apartment Lease').selectOption(await p101.getAttribute('value'));
+    await page.getByLabel(/Billing Period/i).fill('2027-01');
+    for (const [meter, used] of [[/New Electricity Meter/i, 245], [/New Water Meter/i, 9]] as const) {
+      const field = page.getByLabel(meter);
+      const before = Number((await field.getAttribute('min')) ?? 'NaN');
+      assert.equal(await field.inputValue(), '', 'Nobody has read the meter yet');
+      await field.fill(String(before + used));
+    }
     await page.getByRole('button', { name: /Calculate EVN Tiers, Generate VietQR/i }).click();
     await page.getByTestId('vietqr-img').waitFor({ timeout: 15_000 });
 
@@ -93,7 +102,7 @@ async function run() {
     );
     console.log('  -> PASS: EVN Bill, Dynamic VietQR, Partial, Overpayment (Acc 2100), and Idempotent Replay verified.');
 
-    console.log('[E2E 3/4] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
+    console.log('[E2E 3/5] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
     await page.getByRole('button', { name: /Send Unmatched Transfer/i }).click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="last-recon-banner"]')?.textContent?.includes('outcome=UNMATCHED'),
@@ -112,6 +121,25 @@ async function run() {
     await page.getByTestId('invoice-row').first().click();
     await page.getByRole('button', { name: /Void Invoice \(Reversal JE\)/i }).click();
     await page.getByText(/Voided RL/i).waitFor({ timeout: 10_000 });
+
+    // The seeded invoice of P202 is five days late: 5% once, and not a second time today
+    await page.getByRole('button', { name: 'ALL', exact: true }).click();
+    await page.getByTestId('invoice-row').filter({ hasText: 'P202' }).last().click();
+    await page.getByTestId('selected-due-date').filter({ hasText: '5 days late' }).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: /Charge Late Fee/i }).click();
+    await page.getByText(/Late fee on this invoice is now/i).waitFor({ timeout: 10_000 });
+    assert.equal(await page.getByRole('button', { name: /Charge Late Fee/i }).count(), 0, 'The fee of today is charged once');
+
+    // The other waiting transfer was not for the rent, and the overpaid 300k goes back to P101
+    await page.getByRole('button', { name: /Reconciliation Queue/i }).click();
+    await page.getByRole('button', { name: /Not for an invoice/i }).first().click();
+    await page.getByLabel(/Why it is taken out/i).fill('sent back');
+    await page.getByRole('button', { name: /Take it out of the ledger/i }).click();
+    await page.getByTestId('manual-match-notice').filter({ hasText: 'sent back' }).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: /Leases & Deposits/i }).click();
+    await page.getByTestId('lease-card').filter({ hasText: 'P101' }).getByRole('button', { name: /Pay the credit back/i }).click();
+    await page.getByRole('button', { name: /Book the repayment/i }).click();
+    await page.getByTestId('lease-notice').filter({ hasText: 'Credit left: 0' }).waitFor({ timeout: 10_000 });
 
     // Switch to Double-Entry Ledger & Audit -> Verify BALANCED (DR = CR) & valid CSV export!
     await page.getByRole('button', { name: /Double-Entry Ledger & Audit/i }).click();
@@ -140,20 +168,26 @@ async function run() {
     }, API_URL);
     assert.equal(csvOk, true, 'CSV General Ledger export must return BALANCED=true');
 
-    console.log('  -> PASS: Manual Match, Void Reversal JE, 7-Account Balanced Trial Balance & CSV verified!');
+    console.log('  -> PASS: Manual Match, Void Reversal JE, 8-Account Balanced Trial Balance & CSV verified!');
 
-    console.log('[E2E 4/4] New Lease -> Invitation Code -> New Tenant sees only that lease...');
+    console.log('[E2E 4/5] New Lease -> Invitation Code -> New Tenant sees only that lease...');
     const unit = `E${Date.now().toString().slice(-6)}`;
     await page.getByRole('button', { name: /Leases & Deposits/i }).click();
     const leaseForm = page.locator('form').filter({ hasText: 'Onboard New Apartment Lease' });
-    await leaseForm.locator('input').nth(0).fill(unit);
-    await leaseForm.locator('input').nth(1).fill('E2E Tenant');
+    await leaseForm.getByLabel('Unit Code').fill(unit);
+    await leaseForm.getByLabel('Tenant Name').fill('E2E Tenant');
+    await leaseForm.getByLabel('People in the unit').fill('1');
+    await leaseForm.getByLabel('Monthly Rent').fill('4500000');
+    await leaseForm.getByLabel('Security Deposit').fill('4500000');
+    await leaseForm.getByLabel('Electricity meter now').fill('1234');
+    await leaseForm.getByLabel('Water meter now').fill('56');
     await leaseForm.getByRole('button', { name: /Create Lease/i }).click();
     await page
       .getByTestId('lease-card')
       .filter({ hasText: unit })
       .getByRole('button', { name: /Invite the tenant/i })
       .click();
+    await page.getByTestId('lease-card').filter({ hasText: unit }).filter({ hasText: '1234 kWh · 56 m³' }).waitFor({ timeout: 10_000 });
     const code = await page.getByTestId('invitation-code').textContent({ timeout: 10_000 });
 
     await page.getByRole('button', { name: 'Sign out' }).click();
@@ -177,6 +211,7 @@ async function run() {
       .filter({ hasText: unit })
       .getByRole('button', { name: /Move-Out Deposit Settlement/i })
       .click();
+    await page.getByLabel(/Damage \/ Cleaning/i).fill('0');
     await page.getByRole('button', { name: /Confirm Settlement/i }).click();
     await page.getByTestId('lease-notice').waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Sign out' }).click();
@@ -186,9 +221,40 @@ async function run() {
     await page.locator('form button[type=submit]').click();
     await page.getByRole('heading', { name: /no active lease/i }).waitFor({ timeout: 15_000 });
 
-    await ctx.close();
     console.log('  -> PASS: Invitation, the scope of a new tenant and the way to a next lease verified.');
-    console.log('\n[RENTLEDGER E2E ALL 4 REAL BROWSER JOURNEYS PASSED!]');
+
+    console.log('[E2E 5/5] New bank account -> on every open invoice...');
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: /Landlord Demo/i }).click();
+    const oldQr = await page.getByTestId('vietqr-img').getAttribute('src', { timeout: 15_000 });
+    await page.getByRole('button', { name: 'Building', exact: true }).click();
+    const account = page.getByLabel('Account that tenants pay to');
+    const before = await account.inputValue();
+    const save = async (value: string) => {
+      await account.fill(value);
+      await page.getByRole('button', { name: 'Save the building' }).click();
+      await page.getByTestId('building-notice').filter({ hasText: value }).waitFor({ timeout: 10_000 });
+    };
+    await save('5550001112223');
+    const payloads = await page.evaluate(async (apiUrl) => {
+      const headers = { Authorization: `Bearer ${localStorage.getItem('rentledger_access_token')}` };
+      const { buildings } = (await (await fetch(`${apiUrl}/v1/buildings`, { headers })).json()) as { buildings: Array<{ id: string }> };
+      const res = await fetch(`${apiUrl}/v1/buildings/${buildings[0]!.id}/overview`, { headers });
+      const { invoices } = (await res.json()) as { invoices: Array<{ amountDueVnd: number; vietqrPayload: string }> };
+      return invoices.filter((i) => i.amountDueVnd > 0).map((i) => i.vietqrPayload);
+    }, API_URL);
+    assert.ok(payloads.length > 0 && payloads.every((p) => p.includes('5550001112223')), 'Every open invoice must ask for the new account');
+    await page.getByRole('button', { name: /Invoices & VietQR/i }).click();
+    await page.waitForFunction((old) => {
+      const src = document.querySelector('[data-testid="vietqr-img"]')?.getAttribute('src');
+      return Boolean(src) && src !== old;
+    }, oldQr);
+    await page.getByRole('button', { name: 'Building', exact: true }).click();
+    await save(before);
+    console.log('  -> PASS: The new account is in every open QR code.');
+
+    await ctx.close();
+    console.log('\n[RENTLEDGER E2E ALL 5 REAL BROWSER JOURNEYS PASSED!]');
   } finally {
     await browser.close();
   }

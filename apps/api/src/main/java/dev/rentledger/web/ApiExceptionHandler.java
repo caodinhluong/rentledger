@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
+import java.sql.SQLException;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -56,6 +57,9 @@ public class ApiExceptionHandler {
     /** Two requests at once: the unique constraints of the database decided. */
     @ExceptionHandler
     public ResponseEntity<?> alreadyThere(DataIntegrityViolationException e) {
+        if (e.getMostSpecificCause() instanceof SQLException sql && "22021".equals(sql.getSQLState())) {
+            return error(HttpStatus.BAD_REQUEST, "The text contains a character that cannot be stored");
+        }
         log.warn("Refused by the database: {}", e.getMostSpecificCause().getMessage());
         return error(HttpStatus.CONFLICT, "This conflicts with existing data. Please reload and check");
     }

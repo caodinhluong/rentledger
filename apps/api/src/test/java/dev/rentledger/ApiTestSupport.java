@@ -10,9 +10,12 @@ import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 abstract class ApiTestSupport {
@@ -95,7 +98,33 @@ abstract class ApiTestSupport {
         return exchange(HttpMethod.POST, "/v1/webhooks/bank", headers, body);
     }
 
+    void overdue(String invoiceId, int days) {
+        jdbc.update("UPDATE invoices SET due_date = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - ? WHERE id = ?::uuid", days, invoiceId);
+    }
+
+    static List<Integer> together(List<Callable<Reply>> calls) throws Exception {
+        try (ExecutorService pool = Executors.newFixedThreadPool(calls.size())) {
+            CountDownLatch gate = new CountDownLatch(1);
+            List<Future<Reply>> running = new ArrayList<>();
+            for (Callable<Reply> call : calls) {
+                running.add(pool.submit(() -> {
+                    gate.await();
+                    Thread.sleep(ThreadLocalRandom.current().nextInt(12));
+                    return call.call();
+                }));
+            }
+            gate.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Reply> f : running) statuses.add(f.get(30, TimeUnit.SECONDS).status());
+            return statuses;
+        }
+    }
+
     JsonNode integrity(String staff) {
-        return get("/v1/buildings/" + demoBuilding() + "/ledger-integrity", staff).body();
+        return integrity(staff, demoBuilding());
+    }
+
+    JsonNode integrity(String staff, String building) {
+        return get("/v1/buildings/" + building + "/ledger-integrity", staff).body();
     }
 }

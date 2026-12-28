@@ -14,8 +14,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.YearMonth;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 
@@ -208,8 +208,33 @@ public class LeaseService {
         );
     }
 
+    /** Pays credit out in cash, usually money that arrived after the settlement. */
+    @Transactional
+    public UnitLease repayCredit(UUID leaseId, long amountVnd, String note, String actorEmail) {
+        UnitLease lease = locks.lease(leaseId);
+        if (amountVnd > lease.getCreditBalanceVnd()) {
+            throw new IllegalStateException(lease.getUnitCode() + " has a credit of " + lease.getCreditBalanceVnd() + " VND, not " + amountVnd);
+        }
+        lease.setCreditBalanceVnd(lease.getCreditBalanceVnd() - amountVnd);
+
+        JournalEntry je = new JournalEntry();
+        je.setBuildingId(lease.getBuildingId());
+        je.setEventType("CREDIT_REPAID");
+        je.setExternalRef("REPAY-" + lease.getUnitCode());
+        je.setDescription("Credit paid back to " + lease.getTenantName() + " (" + lease.getUnitCode() + ")"
+                + (note != null && !note.isBlank() ? " — " + note.trim() : ""));
+        je.addLine(LedgerService.ACC_TENANT_CREDIT, "Tenant Advance Credit Liability", amountVnd, 0L);
+        je.addLine(LedgerService.ACC_CASH, "Bank Operating Cash", 0L, amountVnd);
+        ledgerService.postBalanced(je);
+
+        authService.recordAudit(actorEmail, "lease.credit_repaid", "lease", lease.getUnitCode(),
+                "Paid back " + amountVnd + " VND, credit left=" + lease.getCreditBalanceVnd());
+        return leaseRepo.save(lease);
+    }
+
     private static Invoice damageInvoice(UnitLease lease, Building building, long amountVnd) {
-        YearMonth month = YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        LocalDate today = LocalDate.now(Invoice.HOUSE_TIME);
+        YearMonth month = YearMonth.from(today);
         Invoice inv = new Invoice();
         inv.setKind("SETTLEMENT");
         inv.setBuildingId(lease.getBuildingId());
@@ -224,6 +249,7 @@ public class LeaseService {
         inv.setPrevWaterMeter(lease.getLastWaterMeter());
         inv.setLateFeeVnd(amountVnd);
         inv.setTotalAmountVnd(amountVnd);
+        inv.setDueDate(today.plusDays(building.getPaymentTermDays()));
         inv.refreshQr(building);
         return inv;
     }
