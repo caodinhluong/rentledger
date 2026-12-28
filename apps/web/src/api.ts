@@ -83,6 +83,7 @@ export interface LeaseItem {
   active: boolean;
   status: 'ACTIVE' | 'SETTLED';
   settledAt: string | null;
+  version: number;
 }
 
 export interface TierBreakdown {
@@ -177,6 +178,18 @@ export interface NewLease {
   securityDepositVnd: number;
   initialElecMeter: number;
   initialWaterMeter: number;
+}
+
+/** The contract as it should be. `reason` is needed for another deposit or another meter reading. */
+export type LeaseChange = Pick<
+  LeaseItem,
+  'tenantName' | 'tenantPhone' | 'occupants' | 'monthlyRentVnd' | 'securityDepositVnd' | 'lastElecMeter' | 'lastWaterMeter'
+> & { version: number; reason: string };
+
+export interface ResetCode {
+  code: string;
+  email: string;
+  expiresAt: string;
 }
 
 export interface Invitation {
@@ -344,6 +357,9 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ name, email, password, inviteCode }) },
       false,
     ),
+  resetPassword: (resetCode: string, newPassword: string) =>
+    req<AuthTokens>('/v1/auth/reset-password', { method: 'POST', body: JSON.stringify({ resetCode, newPassword }) }, false),
+  createResetCode: (accountId: string) => req<ResetCode>(`/v1/accounts/${accountId}/reset-code`, { method: 'POST' }),
   /** With the refresh token, so that it also works after the access token has expired. */
   logout: (refreshToken: string) =>
     send('/v1/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }), keepalive: true }, false),
@@ -385,6 +401,8 @@ export const api = {
       body: JSON.stringify({ reason }),
     }),
   createLease: (payload: NewLease & { buildingId: string }) => req<{ lease: LeaseItem }>('/v1/leases', { method: 'POST', body: JSON.stringify(payload) }),
+  updateLease: (leaseId: string, payload: LeaseChange) =>
+    req<{ lease: LeaseItem }>(`/v1/leases/${leaseId}`, { method: 'PUT', body: JSON.stringify(payload) }),
   settleDeposit: (leaseId: string, damageFeeVnd: number, note: string) =>
     req<DepositSettlementResult>(`/v1/leases/${leaseId}/settle-deposit`, {
       method: 'POST',

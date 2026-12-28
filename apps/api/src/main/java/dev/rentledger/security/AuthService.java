@@ -48,6 +48,7 @@ public class AuthService {
     private final RentLedgerProperties props;
     private final SessionStore sessions;
     private final SignInLimiter limiter;
+    private final PasswordResets resets;
     private final TransactionTemplate tx;
 
     public AuthService(
@@ -58,6 +59,7 @@ public class AuthService {
             RentLedgerProperties props,
             SessionStore sessions,
             SignInLimiter limiter,
+            PasswordResets resets,
             TransactionTemplate tx
     ) {
         this.userRepo = userRepo;
@@ -67,6 +69,7 @@ public class AuthService {
         this.props = props;
         this.sessions = sessions;
         this.limiter = limiter;
+        this.resets = resets;
         this.tx = tx;
     }
 
@@ -244,11 +247,59 @@ public class AuthService {
                     .orElseThrow(() -> new IllegalArgumentException("The current password is wrong"));
             u.setPasswordHash(hash);
             sessions.endAll(userId);
+            resets.forget(userId);
             recordAudit(u.getEmail(), "password.changed", "user", u.getEmail(), "");
             return tokens(u, sessions.open(userId));
         });
         limiter.succeeded(address, found.getEmail());
         return tokens;
+    }
+
+    /** The landlord hands the code over. There is no mail server, and they know the person. */
+    @Transactional
+    public PasswordResets.ResetCode createResetCode(UUID userId, AuthPrincipal actor) {
+        AppUser u = userRepo.findByIdForUpdate(userId).orElseThrow(() -> new IllegalArgumentException("Account not found"));
+        // Otherwise an open window of a landlord, or the public password of the demo landlord, would be enough to take one over
+        if ("LANDLORD".equals(u.getRole())) {
+            throw new IllegalStateException("The password of a landlord is reset on the server, with RESET_CODE_FOR in .env");
+        }
+        refuseDemoAccount(u);
+        if (u.isClosed()) throw new IllegalStateException(u.getEmail() + " is closed. Let them in again first");
+        return newResetCode(u, actor.email());
+    }
+
+    /** For a landlord who forgot the password: whoever can restart the server and read its log may have a code. */
+    @Transactional
+    public Optional<PasswordResets.ResetCode> createResetCodeAtStart(String email) {
+        return userRepo.findByEmail(cleanEmail(email)).flatMap(u -> userRepo.findByIdForUpdate(u.getId()))
+                .filter(u -> !u.isClosed() && !DEMO_EMAILS.contains(u.getEmail()))
+                .map(u -> newResetCode(u, "system"));
+    }
+
+    private PasswordResets.ResetCode newResetCode(AppUser u, String actorEmail) {
+        recordAudit(actorEmail, "password.reset_code_created", "user", u.getEmail(), u.getRole());
+        return resets.create(u.getId(), u.getEmail());
+    }
+
+    /** Ends every session, like a change of the password. 80 random bits need no limit against guessing. */
+    public AuthTokens resetPassword(String code, String next, String address) {
+        UUID userId = resets.userOf(code).orElseThrow(AuthService::wrongResetCode);
+        String hash = AuthCrypto.hashPassword(next);
+        AuthTokens tokens = tx.execute(s -> {
+            AppUser u = userRepo.findByIdForUpdate(userId).filter(this::maySignIn).filter(x -> resets.use(userId, code))
+                    .orElseThrow(AuthService::wrongResetCode);
+            u.setPasswordHash(hash);
+            sessions.endAll(userId);
+            recordAudit(u.getEmail(), "password.reset", "user", u.getEmail(), "");
+            return tokens(u, sessions.open(userId));
+        });
+        // They probably tried a few times before they asked
+        limiter.succeeded(address, tokens.user().email());
+        return tokens;
+    }
+
+    private static IllegalArgumentException wrongResetCode() {
+        return new IllegalArgumentException("The reset code is wrong, used or expired. Please ask for a new one");
     }
 
     private static void refuseDemoAccount(AppUser u) {
@@ -273,7 +324,10 @@ public class AuthService {
         if (u.getId().equals(actor.userId())) throw new IllegalStateException("You cannot close your own account");
         refuseDemoAccount(u);
         u.setClosedAt(open ? null : Instant.now());
-        if (!open) sessions.endAll(userId);
+        if (!open) {
+            sessions.endAll(userId);
+            resets.forget(userId);
+        }
         recordAudit(actor.email(), open ? "account.reopened" : "account.closed", "user", u.getEmail(), u.getRole());
         return account(u, toDto(u).unitCode());
     }

@@ -19,6 +19,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.*;
+import org.springframework.boot.availability.ApplicationAvailability;
+import org.springframework.boot.availability.ReadinessState;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -50,6 +52,7 @@ public class RentLedgerController {
     private final BuildingService buildingService;
     private final Validator validator;
     private final RentLedgerProperties props;
+    private final ApplicationAvailability availability;
 
     public RentLedgerController(
             BuildingRepository buildingRepo,
@@ -63,7 +66,8 @@ public class RentLedgerController {
             ObjectMapper objectMapper,
             BuildingService buildingService,
             Validator validator,
-            RentLedgerProperties props
+            RentLedgerProperties props,
+            ApplicationAvailability availability
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseRepo = leaseRepo;
@@ -77,6 +81,7 @@ public class RentLedgerController {
         this.buildingService = buildingService;
         this.validator = validator;
         this.props = props;
+        this.availability = availability;
     }
 
     private AuthPrincipal principal(HttpServletRequest req) {
@@ -84,9 +89,11 @@ public class RentLedgerController {
     }
 
     @GetMapping("/health")
-    public Map<String, Object> health() {
+    public ResponseEntity<Map<String, Object>> health() {
         buildingRepo.count(); // fails without the database
-        return Map.of("status", "ok", "version", "2.3.0", "service", "rentledger-api", "demo", props.isDemo());
+        // The first accounts are created after the port is open. Until then nobody can sign in
+        boolean ready = availability.getReadinessState() == ReadinessState.ACCEPTING_TRAFFIC;
+        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.4.0", "service", "rentledger-api", "demo", props.isDemo()));
     }
 
     @GetMapping("/v1/buildings")
@@ -230,6 +237,12 @@ public class RentLedgerController {
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> createLease(@Valid @RequestBody LeaseService.CreateLeaseRequest req, HttpServletRequest request) {
         return Map.of("lease", leaseService.createLease(req, principal(request).email()));
+    }
+
+    @PutMapping("/v1/leases/{id}")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> updateLease(@PathVariable UUID id, @Valid @RequestBody LeaseService.UpdateLeaseRequest req, HttpServletRequest request) {
+        return Map.of("lease", leaseService.updateLease(id, req, principal(request).email()));
     }
 
     @PostMapping("/v1/leases/{id}/settle-deposit")

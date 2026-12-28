@@ -331,6 +331,15 @@ public class BillingService {
         if (!"UNPAID".equals(inv.getStatus()) || inv.getPaidAmountVnd() > 0L) {
             throw new IllegalStateException("Only UNPAID invoices with zero payments can be voided");
         }
+        int elecAfter = inv.getPrevElecMeter() + inv.getElecKwh();
+        int waterAfter = inv.getPrevWaterMeter() + inv.getWaterM3();
+        boolean lastReading = lease.getLastElecMeter() == elecAfter && lease.getLastWaterMeter() == waterAfter;
+        // Somebody changed the meters since. Which reading the next bill has to start from is not for us to guess
+        if (!lastReading && lease.isActive() && "MONTHLY".equals(inv.getKind())
+                && !invoiceRepo.existsByLeaseIdAndKindAndStatusNotAndIssuedAtAfter(lease.getId(), "MONTHLY", "VOIDED", inv.getIssuedAt())) {
+            throw new IllegalStateException("The meters of " + lease.getUnitCode() + " were changed after this bill. Set them back to "
+                    + elecAfter + " kWh and " + waterAfter + " m³, void the bill, and then correct them");
+        }
 
         inv.setStatus("VOIDED");
         inv.setVoidedAt(Instant.now());
@@ -338,8 +347,7 @@ public class BillingService {
         Invoice saved = invoiceRepo.save(inv);
 
         // Roll back lease meters if this voided invoice was the latest reading
-        if (lease.getLastElecMeter() == inv.getPrevElecMeter() + inv.getElecKwh()
-                && lease.getLastWaterMeter() == inv.getPrevWaterMeter() + inv.getWaterM3()) {
+        if (lastReading) {
             lease.setLastElecMeter(inv.getPrevElecMeter());
             lease.setLastWaterMeter(inv.getPrevWaterMeter());
             leaseRepo.save(lease);

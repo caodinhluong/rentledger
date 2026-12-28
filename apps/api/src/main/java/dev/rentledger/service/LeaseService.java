@@ -37,6 +37,19 @@ public class LeaseService {
             @PositiveOrZero @Max(99_999_999) int initialWaterMeter
     ) {}
 
+    /** The whole contract as it should be. A missing number is refused and does not become 0. */
+    public record UpdateLeaseRequest(
+            @NotBlank @Size(max = 120) String tenantName,
+            @Size(max = 30) String tenantPhone,
+            @NotNull @Min(1) @Max(50) Integer occupants,
+            @NotNull @Positive @Max(1_000_000_000L) Long monthlyRentVnd,
+            @NotNull @PositiveOrZero @Max(100_000_000_000L) Long securityDepositVnd,
+            @NotNull @PositiveOrZero @Max(99_999_999) Integer lastElecMeter,
+            @NotNull @PositiveOrZero @Max(99_999_999) Integer lastWaterMeter,
+            @NotNull Long version,
+            @Size(max = 500) String reason
+    ) {}
+
     public record DepositSettlementResult(
             UUID leaseId,
             String unitCode,
@@ -111,6 +124,57 @@ public class LeaseService {
                     "Tenant " + saved.getTenantName() + " deposit=" + saved.getSecurityDepositVnd());
         }
         return saved;
+    }
+
+    /**
+     * Rent and people count from the next invoice on, invoices that are out stay as they are. A deposit that changes is money
+     * that changed hands, so it goes through the ledger. The meters are where the next invoice starts: a typing error, or a new meter.
+     */
+    @Transactional
+    public UnitLease updateLease(UUID leaseId, UpdateLeaseRequest req, String actorEmail) {
+        UnitLease lease = locks.lease(leaseId);
+        if (!lease.isActive()) {
+            throw new IllegalStateException("Lease " + lease.getUnitCode() + " is already settled");
+        }
+        if (req.version() != lease.getVersion()) {
+            throw new IllegalStateException("Lease " + lease.getUnitCode() + " changed in the meantime, for example by a payment or a bill. Please open the form again");
+        }
+        long depositChange = req.securityDepositVnd() - lease.getSecurityDepositVnd();
+        boolean metersChange = req.lastElecMeter() != lease.getLastElecMeter() || req.lastWaterMeter() != lease.getLastWaterMeter();
+        String reason = req.reason() == null ? "" : req.reason().trim();
+        if (reason.isEmpty() && (depositChange != 0 || metersChange)) {
+            throw new IllegalArgumentException("reason is required to change the deposit or a meter");
+        }
+
+        String before = terms(lease);
+        lease.setTenantName(req.tenantName().trim());
+        lease.setTenantPhone(req.tenantPhone() != null ? req.tenantPhone().trim() : "");
+        lease.setOccupants(req.occupants());
+        lease.setMonthlyRentVnd(req.monthlyRentVnd());
+        lease.setSecurityDepositVnd(req.securityDepositVnd());
+        lease.setLastElecMeter(req.lastElecMeter());
+        lease.setLastWaterMeter(req.lastWaterMeter());
+
+        if (depositChange != 0) {
+            long amount = Math.abs(depositChange);
+            boolean more = depositChange > 0;
+            JournalEntry je = new JournalEntry();
+            je.setBuildingId(lease.getBuildingId());
+            je.setEventType("SECURITY_DEPOSIT_CHANGED");
+            je.setExternalRef("DEP-" + lease.getUnitCode());
+            je.setDescription("Security deposit of " + lease.getUnitCode() + (more ? " raised to " : " lowered to ") + req.securityDepositVnd() + " VND — " + reason);
+            je.addLine(LedgerService.ACC_CASH, "Bank Operating Cash", more ? amount : 0L, more ? 0L : amount);
+            je.addLine(LedgerService.ACC_SECURITY_DEPOSIT, "Tenant Security Deposit Liability", more ? 0L : amount, more ? amount : 0L);
+            ledgerService.postBalanced(je);
+        }
+        authService.recordAudit(actorEmail, "lease.updated", "lease", lease.getUnitCode(),
+                "From " + before + " to " + terms(lease) + (reason.isEmpty() ? "" : ": " + reason));
+        return leaseRepo.saveAndFlush(lease);
+    }
+
+    private static String terms(UnitLease l) {
+        return l.getTenantName() + ", " + l.getTenantPhone() + ", people=" + l.getOccupants() + ", rent=" + l.getMonthlyRentVnd()
+                + ", deposit=" + l.getSecurityDepositVnd() + ", meters=" + l.getLastElecMeter() + "/" + l.getLastWaterMeter();
     }
 
     /**

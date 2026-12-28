@@ -44,7 +44,7 @@ async function run() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
-    console.log('[E2E 1/6] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
+    console.log('[E2E 1/7] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
     await page.goto(WEB_URL, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /Tenant Demo \(P302\)/i }).click();
     await page.getByTestId('tenant-isolation-badge').waitFor({ timeout: 15_000 });
@@ -66,7 +66,7 @@ async function run() {
     assert.ok(landlordInvoiceCount >= 6, `Landlord should see all seeded invoices, saw ${landlordInvoiceCount}`);
     console.log('  -> PASS: Tenant P302 isolation & Landlord RBAC verified.');
 
-    console.log('[E2E 2/6] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
+    console.log('[E2E 2/7] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
     await page.getByRole('button', { name: /Issue Monthly Bill/i }).click();
     const p101 = page.getByLabel('Apartment Lease').locator('option').filter({ hasText: 'P101' });
     await page.getByLabel('Apartment Lease').selectOption(await p101.getAttribute('value'));
@@ -102,7 +102,7 @@ async function run() {
     );
     console.log('  -> PASS: EVN Bill, Dynamic VietQR, Partial, Overpayment (Acc 2100), and Idempotent Replay verified.');
 
-    console.log('[E2E 3/6] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
+    console.log('[E2E 3/7] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
     await page.getByRole('button', { name: /Send Unmatched Transfer/i }).click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="last-recon-banner"]')?.textContent?.includes('outcome=UNMATCHED'),
@@ -188,7 +188,7 @@ async function run() {
 
     console.log('  -> PASS: Manual Match, Void Reversal JE, 8-Account Balanced Trial Balance & CSV verified!');
 
-    console.log('[E2E 4/6] New Lease -> Invitation Code -> New Tenant sees only that lease...');
+    console.log('[E2E 4/7] New Lease -> Invitation Code -> New Tenant sees only that lease...');
     const unit = `E${Date.now().toString().slice(-6)}`;
     await page.getByRole('button', { name: /Leases & Deposits/i }).click();
     const leaseForm = page.locator('form').filter({ hasText: 'Onboard New Apartment Lease' });
@@ -207,6 +207,19 @@ async function run() {
       .click();
     await page.getByTestId('lease-card').filter({ hasText: unit }).filter({ hasText: '1234 kWh · 56 m³' }).waitFor({ timeout: 10_000 });
     const code = await page.getByTestId('invitation-code').textContent({ timeout: 10_000 });
+
+    // The deposit was typed wrong. The ledger follows the lease
+    const card = page.getByTestId('lease-card').filter({ hasText: unit });
+    await card.getByRole('button', { name: /Change the lease/i }).click();
+    const change = page.getByTestId('lease-change-form');
+    await change.getByLabel('Monthly Rent').fill('4600000');
+    await change.getByLabel('Security Deposit').fill('4000000');
+    await change.getByLabel(/Why the deposit/i).fill('typing error');
+    await change.getByRole('button', { name: 'Save the lease' }).click();
+    await page.getByTestId('lease-notice').filter({ hasText: `Changed ${unit}` }).waitFor({ timeout: 10_000 });
+    await card.filter({ hasText: '4.600.000' }).filter({ hasText: '4.000.000' }).waitFor({ timeout: 10_000 });
+    const pill = await page.getByTestId('trial-balance-pill').textContent();
+    assert.ok(pill?.includes('matches invoices'), `The ledger must follow the deposit, got: ${pill}`);
 
     await page.getByRole('button', { name: 'Sign out' }).click();
     await page.getByRole('button', { name: /Register with a code/i }).click();
@@ -241,7 +254,7 @@ async function run() {
 
     console.log('  -> PASS: Invitation, the scope of a new tenant and the way to a next lease verified.');
 
-    console.log('[E2E 5/6] New bank account -> on every open invoice...');
+    console.log('[E2E 5/7] New bank account -> on every open invoice...');
     await page.getByRole('button', { name: 'Sign out' }).click();
     await page.getByRole('button', { name: /Landlord Demo/i }).click();
     const oldQr = await page.getByTestId('vietqr-img').getAttribute('src', { timeout: 15_000 });
@@ -271,7 +284,7 @@ async function run() {
     await save(before);
     console.log('  -> PASS: The new account is in every open QR code.');
 
-    console.log('[E2E 6/6] The landlord closes an account -> its open window is signed out...');
+    console.log('[E2E 6/7] The landlord closes an account -> its open window is signed out...');
     const theirs = await (await browser.newContext()).newPage();
     await theirs.goto(WEB_URL, { waitUntil: 'networkidle' });
     await theirs.locator('form input').nth(0).fill(`${unit.toLowerCase()}@example.test`);
@@ -295,8 +308,23 @@ async function run() {
     await theirs.getByTestId('sign-in-notice').filter({ hasText: 'session has ended' }).waitFor({ timeout: 10_000 });
     console.log('  -> PASS: A new password works, and a closed account is out at once.');
 
+    console.log('[E2E 7/7] Forgotten password -> the landlord makes a code -> a new password...');
+    await person.getByRole('button', { name: 'Let them in again' }).click();
+    await person.getByRole('button', { name: 'Forgot the password' }).click();
+    const resetCode = await page.getByTestId('reset-code').locator('strong').textContent({ timeout: 10_000 });
+    await theirs.getByRole('button', { name: 'Forgot the password?' }).click();
+    await theirs.getByLabel('Reset code').fill(resetCode ?? '');
+    await theirs.getByLabel(/New password/).fill('a remembered password');
+    await theirs.getByRole('button', { name: 'Set the new password' }).click();
+    await theirs.getByRole('button', { name: 'Sign out' }).click({ timeout: 15_000 });
+    await theirs.locator('form input').nth(0).fill(`${unit.toLowerCase()}@example.test`);
+    await theirs.locator('form input').nth(1).fill('a remembered password');
+    await theirs.locator('form button[type=submit]').click();
+    await theirs.getByRole('button', { name: 'Sign out' }).waitFor({ timeout: 15_000 });
+    console.log('  -> PASS: The code of the landlord leads to a new password.');
+
     await ctx.close();
-    console.log('\n[RENTLEDGER E2E ALL 6 REAL BROWSER JOURNEYS PASSED!]');
+    console.log('\n[RENTLEDGER E2E ALL 7 REAL BROWSER JOURNEYS PASSED!]');
   } finally {
     await browser.close();
   }

@@ -1,4 +1,4 @@
-# RentLedger v2.3
+# RentLedger v2.4
 
 **FinTech Apartment Billing, 8-Account Double-Entry Accounting & VietQR Auto-Reconciliation Engine — Java 21 + Spring Boot 3.4 + PostgreSQL 16 + Vue 3 / Pinia.**
 
@@ -32,7 +32,7 @@ flowchart LR
     API -->|"CSV GL Export & Audit Trail"| GL["Trial Balance & General Ledger"]
 ```
 
-FinTech Architectural Decision Records (ADR-01 → ADR-15) live in [docs/architecture.md](docs/architecture.md).
+FinTech Architectural Decision Records (ADR-01 → ADR-17) live in [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -63,16 +63,22 @@ Limits to know about:
 - The rates of the late fee are the same for every building. Only the days to pay can be set. Check that your contracts agree to them.
 - With several buildings, a transfer without a code counts for the building with that `accountNo`, or else for the oldest one, until somebody matches it.
 - Put HTTPS in front before anybody signs in over a network. Behind a reverse proxy also set `TRUSTED_PROXY` in `.env` to its address, and close `API_PORT` to everybody else. Otherwise the sign-in limit takes all people for one address.
-- **Nobody can reset a forgotten password yet.** The landlord closes the old account and invites the person again, with another email address.
+- **RentLedger sends no email.** Somebody who forgot the password asks the landlord for a reset code (tab Account) and enters it under "Forgot the password?".
+- A landlord who forgot the password puts the address into `RESET_CODE_FOR` in `.env`, runs `docker compose up -d`, and finds a code with `docker compose logs api | grep "Reset code"`. Every start writes a new one, so empty the setting afterwards.
+- The unit code of a lease cannot be changed. When a meter is replaced, bill what the old one still showed yourself: the next invoice starts at the new one.
 - A match cannot be undone after its surplus was used as credit or paid back.
+
+### Upgrading from 2.3
+
+Back up the database and start 2.4. Everybody stays signed in. `/health` answers `503` until the first accounts exist.
 
 ### Upgrading from 2.2
 
-Back up the database and start 2.3. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
+Back up the database and start 2.4. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
 
 ### Upgrading from 2.1
 
-Back up the database and start 2.3. Two things look different afterwards:
+Back up the database and start 2.4. Two things look different afterwards:
 
 - Transfers that wait in the queue appear in the ledger, on Accounts `1100` and `2190`. Take those that are not rent out with a reason.
 - Every invoice gets a due date, five days after it was issued. Open ones that are older count as overdue at once, but a fee is only charged when somebody presses the button. Set your own number of days under **Building**.
@@ -82,7 +88,7 @@ Back up the database and start 2.3. Two things look different afterwards:
 ### Upgrading from 2.0
 
 1. Back up the database, and set both secrets in `.env`. The published ones are refused, and new ones sign everybody out.
-2. Start 2.3. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
+2. Start 2.4. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
 3. Damage beyond a deposit gets the invoice that 2.0 did not create. If the header still says that the ledger differs from the invoices, payments were lost in 2.0: compare with your bank statement.
 4. Open invoices of units with more than 8 letters and digits keep a code that transfers are not recognised by. Match those by hand.
 5. Tenants chose their unit themselves in 2.0, so their accounts have no lease after the upgrade. Send each of them a new invitation code, which they enter after signing in.
@@ -105,10 +111,10 @@ Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` sec
 | Layer | Scope | Command | Tests |
 |---|---|---|---|
 | **1: Unit** | Billing, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 15 |
-| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form, manual match and undo, repayments, settlement (Vitest) | `make test-web` | 19 |
-| **3: Integration** | Access, sessions, sign-in limit, input, ledger rules of the database, late fees, undo, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 53 |
+| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form and changes, reset codes, manual match and undo, repayments, settlement (Vitest) | `make test-web` | 22 |
+| **3: Integration** | Access, sessions, sign-in limit, reset codes, input, ledger rules of the database, late fees, undo, lease changes, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 61 |
 | **4: Stress** | 20 replays of one transfer, 12 partial payments at once | in `make test-java-all` | 2 |
-| **5: Browser** | Docker images + Chromium, from the demo tenant to an account that is closed | `make up`, then `make test-e2e` | 6 journeys |
+| **5: Browser** | Docker images + Chromium, from the demo tenant to an account that is closed and a forgotten password | `make up`, then `make test-e2e` | 7 journeys |
 
 CI runs all of them, and checks that the API refuses to start without secrets.
 
@@ -122,6 +128,8 @@ CI runs all of them, and checks that the API refuses to start without secrets.
 | `POST /v1/auth/login` | Public, limited | Starts a session; `429` with `Retry-After` after too many attempts |
 | `POST /v1/auth/refresh`, `/logout` | Refresh token | A new pair of tokens (each refresh token works once), or the end of the session |
 | `POST /v1/auth/logout-everywhere`, `/password` | Tenant+ | End all own sessions; change the password, which ends them too and answers with new tokens |
+| `POST /v1/auth/reset-password` | Reset code | Set a new password with a code; ends every session and answers with new tokens |
+| `POST /v1/accounts/{id}/reset-code` | Landlord | A code for a tenant or accountant who forgot the password (once, 24 hours) |
 | `GET /v1/accounts`, `POST /v1/accounts/{id}/close`, `/reopen` | Landlord | Who has an account, and who may sign in |
 | `POST /v1/auth/register` | Invitation code | New tenant or accountant |
 | `POST /v1/auth/redeem` | Tenant | Attach an existing account to a lease |
@@ -136,6 +144,7 @@ CI runs all of them, and checks that the API refuses to start without secrets.
 | `POST /v1/invoices/{id}/apply-late-fee` | Accountant+ | Late fee for the days since the due date (`DR 1200 / CR 4300`), or `customFeeVnd` up to the cap; `409` while the invoice is not late |
 | `POST /v1/invoices/{id}/void` | Landlord | Immutable Credit Memo Reversal (`DR 4100/4200/4300 / CR 1200`) |
 | `POST /v1/leases`, `POST /v1/leases/{id}/settle-deposit` | Landlord | Onboard lease + Security Deposit (`2200`) & move-out settlement |
+| `PUT /v1/leases/{id}` | Landlord | Change tenant, people, rent, deposit (books the difference) or meters of an active lease |
 | `POST /v1/leases/{id}/repay-credit` | Landlord | Book credit that was paid back (`DR 2100 / CR 1100`) |
 | `POST /v1/webhooks/bank` | HMAC-SHA256 | Bank transfers in the format above; `5xx` means send again |
 | `POST /v1/webhooks/simulate` | Accountant+ (demo mode only) | Books a transfer that no bank sent, with an audit record |

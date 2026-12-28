@@ -7,7 +7,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
-/** Creates the first landlord, who invites everybody else. */
+/** Creates the first landlord, who invites everybody else, and lets a landlord back in who forgot the password. */
 @Component
 public class AdminBootstrap implements ApplicationRunner {
 
@@ -26,6 +26,11 @@ public class AdminBootstrap implements ApplicationRunner {
         if (props.adminEmail() != null && !props.adminEmail().isBlank()
                 && authService.createFirstLandlord(props.adminEmail(), props.adminPassword())) {
             log.info("Created the landlord account from RENTLEDGER_ADMIN_EMAIL");
+        }
+        if (props.resetCodeFor() != null && !props.resetCodeFor().isBlank()) {
+            authService.createResetCodeAtStart(props.resetCodeFor()).ifPresentOrElse(
+                    c -> log.warn("Reset code for {}: {} (works once, for 24 hours). Remove RENTLEDGER_RESET_CODE_FOR after using it", c.email(), c.code()),
+                    () -> log.warn("RENTLEDGER_RESET_CODE_FOR is not the address of an open account"));
         }
         if (!props.isDemo() && !authService.hasLandlord()) {
             log.warn("Nobody can sign in as landlord. Set RENTLEDGER_ADMIN_EMAIL to an address without an account, "

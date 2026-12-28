@@ -25,6 +25,7 @@ public class AuthController {
     public record LoginRequest(@NotBlank @Size(max = 250) String email, @NotBlank @Size(max = 200) String password) {}
     public record RefreshRequest(@NotBlank @Size(max = 2000) String refreshToken) {}
     public record PasswordRequest(@NotBlank @Size(max = 200) String currentPassword, @NotNull @Size(min = 8, max = 200) String newPassword) {}
+    public record ResetRequest(@NotBlank @Size(max = 40) String resetCode, @NotNull @Size(min = 8, max = 200) String newPassword) {}
     public record InviteRequest(@NotNull @Pattern(regexp = "TENANT|ACCOUNTANT") String role, UUID leaseId) {}
     public record RedeemRequest(@NotBlank @Size(max = 40) String inviteCode) {}
 
@@ -72,6 +73,18 @@ public class AuthController {
     @RequireRole("TENANT")
     public AuthService.AuthTokens changePassword(@Valid @RequestBody PasswordRequest req, HttpServletRequest request) {
         return authService.changePassword(principal(request).userId(), req.currentPassword(), req.newPassword(), request.getRemoteAddr());
+    }
+
+    @PostMapping("/v1/auth/reset-password")
+    public AuthService.AuthTokens resetPassword(@Valid @RequestBody ResetRequest req, HttpServletRequest request) {
+        return authService.resetPassword(req.resetCode(), req.newPassword(), request.getRemoteAddr());
+    }
+
+    @PostMapping("/v1/accounts/{id}/reset-code")
+    @RequireRole("LANDLORD")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PasswordResets.ResetCode createResetCode(@PathVariable UUID id, HttpServletRequest request) {
+        return authService.createResetCode(id, principal(request));
     }
 
     @GetMapping("/v1/accounts")

@@ -142,6 +142,76 @@ class SessionIT extends ApiTestSupport {
         assertThat(post("/v1/accounts/" + demo + "/close", landlord, null).status()).isEqualTo(409);
     }
 
+    private static final String RESET = "/v1/auth/reset-password";
+
+    private String resetCode(String id) {
+        return post("/v1/accounts/" + id + "/reset-code", login("landlord"), null).body().get("code").asText();
+    }
+
+    @Test
+    void somebodyWhoForgotThePasswordGetsInWithACodeOfTheLandlord() {
+        String email = newAccountant();
+        JsonNode tokens = signIn(email, PASSWORD).body();
+        String id = tokens.get("user").get("id").asText();
+        assertThat(post("/v1/accounts/" + id + "/reset-code", access(tokens), null).status()).isEqualTo(403);
+        for (int i = 0; i < 10; i++) limiter.attempt("127.0.0.1", email);
+
+        String replaced = resetCode(id);
+        String code = resetCode(id);
+        assertThat(works(tokens)).as("a code alone changes nothing").isEqualTo(200);
+        assertThat(post(RESET, null, Map.of("resetCode", replaced, "newPassword", "another password")).status()).isEqualTo(400);
+        assertThat(post(RESET, null, Map.of("resetCode", code, "newPassword", "short")).status()).isEqualTo(400);
+        Reply done = post(RESET, null, Map.of("resetCode", code.toLowerCase().replace("-", " "), "newPassword", "another password"));
+        assertThat(done.status()).isEqualTo(200);
+        assertThat(List.of(works(tokens), works(done.body()))).containsExactly(401, 200);
+        assertThat(post(RESET, null, Map.of("resetCode", code, "newPassword", "one more password")).status()).as("works once").isEqualTo(400);
+        assertThat(signIn(email, "another password").status()).as("also after too many attempts").isEqualTo(200);
+        assertThat(signIn(email, PASSWORD).status()).isEqualTo(401);
+        assertThat(jdbc.queryForList("SELECT action FROM audit_logs WHERE resource_id = ? AND action LIKE 'password.%' ORDER BY created_at", String.class, email))
+                .containsExactly("password.reset_code_created", "password.reset_code_created", "password.reset");
+    }
+
+    @Test
+    void aResetCodeEndsWithTheAccountAndWithANewPassword() {
+        String landlord = login("landlord");
+        JsonNode tokens = signIn(newAccountant(), PASSWORD).body();
+        String id = tokens.get("user").get("id").asText();
+        String closed = resetCode(id);
+        post("/v1/accounts/" + id + "/close", landlord, null);
+        assertThat(post("/v1/accounts/" + id + "/reset-code", landlord, null).status()).isEqualTo(409);
+        post("/v1/accounts/" + id + "/reopen", landlord, null);
+        assertThat(post(RESET, null, Map.of("resetCode", closed, "newPassword", "one more password")).status()).isEqualTo(400);
+        String changed = resetCode(id);
+        String email = tokens.get("user").get("email").asText();
+        JsonNode again = signIn(email, PASSWORD).body();
+        assertThat(post("/v1/auth/password", access(again), Map.of("currentPassword", PASSWORD, "newPassword", "another password")).status()).isEqualTo(200);
+        assertThat(post(RESET, null, Map.of("resetCode", changed, "newPassword", "one more password")).status()).isEqualTo(400);
+        assertThat(signIn(email, "another password").status()).isEqualTo(200);
+
+        // The password of the demo landlord is public
+        jdbc.update("UPDATE app_users SET role = 'LANDLORD' WHERE email = ?", email);
+        assertThat(post("/v1/accounts/" + id + "/reset-code", landlord, null).status()).as("a landlord").isEqualTo(409);
+        jdbc.update("UPDATE app_users SET role = 'ACCOUNTANT' WHERE email = ?", email);
+        for (String who : List.of("landlord", "tenant")) {
+            String fixed = get("/v1/auth/me", login(who)).body().get("user").get("id").asText();
+            assertThat(post("/v1/accounts/" + fixed + "/reset-code", landlord, null).status()).as(who).isEqualTo(409);
+        }
+    }
+
+    @Test
+    void anExpiredResetCodeIsRefusedAndACodeCountsOnceAlsoAtTheSameMoment() throws Exception {
+        String email = newAccountant();
+        String id = signIn(email, PASSWORD).body().get("user").get("id").asText();
+        String code = resetCode(id);
+        jdbc.update("UPDATE password_resets SET expires_at = now() - interval '1 second' WHERE user_id = ?::uuid", id);
+        assertThat(post(RESET, null, Map.of("resetCode", code, "newPassword", "another password")).status()).isEqualTo(400);
+        jdbc.update("UPDATE password_resets SET expires_at = now() + interval '1 minute' WHERE user_id = ?::uuid", id);
+        assertThat(together(List.of(
+                () -> post(RESET, null, Map.of("resetCode", code, "newPassword", "another password")),
+                () -> post(RESET, null, Map.of("resetCode", code, "newPassword", "another password")),
+                () -> post(RESET, null, Map.of("resetCode", code, "newPassword", "another password"))))).containsExactlyInAnyOrder(200, 400, 400);
+    }
+
     /** The password was right when it was checked, and then the account changed. */
     @Test
     void aSignInThatWaitedSeesWhatChanged() throws Exception {

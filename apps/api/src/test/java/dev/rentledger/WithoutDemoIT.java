@@ -1,12 +1,22 @@
 package dev.rentledger;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.rentledger.config.AdminBootstrap;
 import dev.rentledger.security.AuthCrypto;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.availability.AvailabilityChangeEvent;
+import org.springframework.boot.availability.ReadinessState;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.ApplicationContext;
 import org.springframework.test.context.TestPropertySource;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -14,9 +24,34 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestPropertySource(properties = {
         "rentledger.demo=false",
         "rentledger.admin-email= Owner@Example.test ",
-        "rentledger.admin-password=a password for this test"
+        "rentledger.admin-password=a password for this test",
+        "rentledger.reset-code-for=OWNER@example.test"
 })
+@ExtendWith(OutputCaptureExtension.class)
 class WithoutDemoIT extends ApiTestSupport {
+
+    @Autowired AdminBootstrap bootstrap;
+    @Autowired ApplicationContext context;
+
+    @Test
+    void aLandlordWhoForgotThePasswordFindsACodeInTheLog(CapturedOutput output) {
+        bootstrap.run(null);
+        // The last one: the start itself wrote one too, and a new code replaces the one before
+        Matcher log = Pattern.compile("(?s).*Reset code for owner@example.test: (\\S+)").matcher(output.getOut());
+        assertThat(log.find()).isTrue();
+        // The same password again, because the other tests need it
+        Map<String, String> body = Map.of("resetCode", log.group(1), "newPassword", "a password for this test");
+        assertThat(post("/v1/auth/reset-password", null, body).body().get("user").get("role").asText()).isEqualTo("LANDLORD");
+        assertThat(post("/v1/auth/reset-password", null, body).status()).isEqualTo(400);
+    }
+
+    @Test
+    void healthWaitsForTheFirstAccounts() {
+        AvailabilityChangeEvent.publish(context, ReadinessState.REFUSING_TRAFFIC);
+        assertThat(get("/health", null).status()).isEqualTo(503);
+        AvailabilityChangeEvent.publish(context, ReadinessState.ACCEPTING_TRAFFIC);
+        assertThat(get("/health", null).status()).isEqualTo(200);
+    }
 
     @Test
     void demoAccountsDocumentationAndSimulatedMoneyAreGone() {

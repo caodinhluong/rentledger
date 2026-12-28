@@ -105,7 +105,7 @@
 **Context:** Hibernate created the tables, with one foreign key and no other rule. "Immutable" was a habit. The trial balance only proves that each entry is balanced, not that the entries match the invoices.
 
 **Decision:**
-- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, and Hibernate only validates.
+- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, `V6` the reset codes of ADR-16, and Hibernate only validates.
 - Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on entries, lines and the audit trail, entries whose debits and credits differ when the transaction ends, and lines added to an entry later. The application still connects as owner of the tables, so this stops mistakes, not somebody who has the database password.
 - Partial unique indexes allow one active lease per unit and one monthly invoice per lease and month, also when two requests arrive at once.
 - `GET /v1/buildings/{id}/ledger-integrity` compares `1200` with what invoices still ask for, `2100` with tenant credit, `2190` with the transfers that wait and `2200` with deposits, in one statement. The web app shows the result next to the trial balance.
@@ -177,3 +177,28 @@
 - If part of the transfer became credit and that credit was used or paid back since, the undo is refused. Taking it back would leave the tenant with a negative balance that nobody agreed to.
 - After a settlement it is allowed. The invoice is then a debt of somebody who has left, which is what happened.
 - The queue chooses nothing in advance.
+
+---
+
+## ADR-16: A Forgotten Password Is Reset With a Code From a Person
+
+**Context:** Nobody could reset a password. The landlord had to close the account and invite the person with another email address, and a landlord who forgot the password was locked out for good. There is no mail server, and a self-hosted installation for one house should not need one.
+
+**Decision:**
+- The landlord creates a code for a tenant or an accountant and hands it over. It has 80 random bits, works once and for 24 hours, and only its SHA-256 is stored. A new code replaces the one before. Closing the account or changing the password ends it.
+- Using it ends every session, like a change of the password (ADR-14). Creating and using a code are both in the audit trail. A landlord could use the code themselves, and the person would notice by being signed out.
+- There is no code for a landlord in the web app. An open window, or the public password of the demo landlord, would otherwise be enough to take the account over for good.
+- A landlord gets a code from the server: with `RESET_CODE_FOR`, every start writes one to the log. Whoever can do that can read the database anyway. A password in the setting would stay in a file and undo a later change at every start.
+
+---
+
+## ADR-17: A Lease Can Change, and Bills That Are Out Do Not
+
+**Context:** Nothing of a lease could be changed. A higher rent, a second person, a new meter or a typing error needed a settlement and a new lease.
+
+**Decision:**
+- `PUT /v1/leases/{id}` takes the whole contract of an active lease. Rent and people count from the next invoice on. Invoices keep the values they were issued with.
+- Another deposit is money that changed hands, so the difference goes through the ledger (`DR 1100 / CR 2200`, or the reverse). Deposit and meters need a reason, and the audit trail has the values before and after.
+- The form carries the version of the lease. A payment or a bill in between raises it too, so the form is refused more often than strictly needed. Merging field by field could put an old meter reading back.
+- Voiding the last bill takes the meters back. If somebody changed the meters after that bill, voiding is refused with the readings to restore, because the next bill would start from a reading that nobody meant.
+- The unit code stays, because invoices and their references carry it.

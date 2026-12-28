@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -14,6 +15,8 @@ public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
     List<Invoice> findByBuildingIdOrderByIssuedAtDesc(UUID buildingId);
 
     List<Invoice> findByLeaseIdOrderByIssuedAtDesc(UUID leaseId);
+
+    boolean existsByLeaseIdAndKindAndStatusNotAndIssuedAtAfter(UUID leaseId, String kind, String status, Instant issuedAt);
 
     boolean existsByLeaseIdAndBillingPeriodAndKindAndStatusNot(UUID leaseId, String billingPeriod, String kind, String status);
 

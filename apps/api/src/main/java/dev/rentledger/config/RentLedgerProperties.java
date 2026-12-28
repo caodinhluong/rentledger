@@ -11,7 +11,8 @@ public record RentLedgerProperties(
         String jwtSecret,
         String demo,
         String adminEmail,
-        String adminPassword
+        String adminPassword,
+        String resetCodeFor
 ) {
     private static final int MIN_SECRET_LENGTH = 32;
     /** Were defaults in this public repository. */
