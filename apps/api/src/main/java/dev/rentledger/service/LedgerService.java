@@ -3,6 +3,7 @@ package dev.rentledger.service;
 import dev.rentledger.entity.JournalEntry;
 import dev.rentledger.entity.JournalLine;
 import dev.rentledger.repo.JournalEntryRepository;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -25,10 +26,42 @@ public class LedgerService {
     public record AccountBalance(String accountCode, String accountName, long totalDebits, long totalCredits, long netBalance) {}
     public record TrialBalance(List<AccountBalance> accounts, long totalDebits, long totalCredits, boolean balanced) {}
 
-    private final JournalEntryRepository journalRepo;
+    /** What the ledger says minus what invoices and leases say. The trial balance cannot see such a difference. */
+    public record LedgerIntegrity(long receivableDiffVnd, long creditDiffVnd, long depositDiffVnd) {
+        public boolean isOk() {
+            return receivableDiffVnd == 0 && creditDiffVnd == 0 && depositDiffVnd == 0;
+        }
+    }
 
-    public LedgerService(JournalEntryRepository journalRepo) {
+    private final JournalEntryRepository journalRepo;
+    private final JdbcClient jdbc;
+
+    public LedgerService(JournalEntryRepository journalRepo, JdbcClient jdbc) {
         this.journalRepo = journalRepo;
+        this.jdbc = jdbc;
+    }
+
+    /** One statement, so that a payment in between does not look like a difference. */
+    public LedgerIntegrity checkIntegrity(UUID buildingId) {
+        return jdbc.sql("""
+                WITH ledger AS (
+                  SELECT COALESCE(SUM(l.debit_vnd - l.credit_vnd) FILTER (WHERE l.account_code = '1200'), 0) AS receivable,
+                         COALESCE(SUM(l.credit_vnd - l.debit_vnd) FILTER (WHERE l.account_code = '2100'), 0) AS credit,
+                         COALESCE(SUM(l.credit_vnd - l.debit_vnd) FILTER (WHERE l.account_code = '2200'), 0) AS deposit
+                  FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id WHERE e.building_id = :building
+                ), due AS (
+                  SELECT COALESCE(SUM(total_amount_vnd - paid_amount_vnd), 0) AS receivable
+                  FROM invoices WHERE building_id = :building AND status <> 'VOIDED'
+                ), held AS (
+                  SELECT COALESCE(SUM(credit_balance_vnd), 0) AS credit, COALESCE(SUM(security_deposit_vnd), 0) AS deposit
+                  FROM unit_leases WHERE building_id = :building
+                )
+                SELECT ledger.receivable - due.receivable, ledger.credit - held.credit, ledger.deposit - held.deposit
+                FROM ledger, due, held
+                """)
+                .param("building", buildingId)
+                .query((rs, n) -> new LedgerIntegrity(rs.getLong(1), rs.getLong(2), rs.getLong(3)))
+                .single();
     }
 
     public static void assertBalanced(JournalEntry entry) {

@@ -5,9 +5,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "app_users", indexes = {
-        @Index(name = "idx_app_users_email", columnList = "email", unique = true)
-})
+@Table(name = "app_users")
 public class AppUser {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -25,8 +23,8 @@ public class AppUser {
     @Column(nullable = false)
     private String role = "TENANT"; // TENANT | ACCOUNTANT | LANDLORD
 
-    @Column(name = "unit_code")
-    private String unitCode; // Scopes TENANT users to their apartment unit (e.g. P302)
+    @Column(name = "lease_id")
+    private UUID leaseId; // All a TENANT can see. Comes from an invitation of the landlord
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
@@ -40,7 +38,7 @@ public class AppUser {
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
     public String getRole() { return role; }
     public void setRole(String role) { this.role = role; }
-    public String getUnitCode() { return unitCode; }
-    public void setUnitCode(String unitCode) { this.unitCode = unitCode; }
+    public UUID getLeaseId() { return leaseId; }
+    public void setLeaseId(UUID leaseId) { this.leaseId = leaseId; }
     public Instant getCreatedAt() { return createdAt; }
 }

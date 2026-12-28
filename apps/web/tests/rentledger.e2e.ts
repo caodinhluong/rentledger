@@ -44,7 +44,7 @@ async function run() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
-    console.log('[E2E 1/3] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
+    console.log('[E2E 1/4] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
     await page.goto(WEB_URL, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /Tenant Demo \(P302\)/i }).click();
     await page.getByTestId('tenant-isolation-badge').waitFor({ timeout: 15_000 });
@@ -66,7 +66,7 @@ async function run() {
     assert.ok(landlordInvoiceCount >= 6, `Landlord should see all seeded invoices, saw ${landlordInvoiceCount}`);
     console.log('  -> PASS: Tenant P302 isolation & Landlord RBAC verified.');
 
-    console.log('[E2E 2/3] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
+    console.log('[E2E 2/4] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
     await page.getByRole('button', { name: /Issue Monthly Bill/i }).click();
     await page.getByRole('button', { name: /Calculate EVN Tiers, Generate VietQR/i }).click();
     await page.getByTestId('vietqr-img').waitFor({ timeout: 15_000 });
@@ -93,7 +93,7 @@ async function run() {
     );
     console.log('  -> PASS: EVN Bill, Dynamic VietQR, Partial, Overpayment (Acc 2100), and Idempotent Replay verified.');
 
-    console.log('[E2E 3/3] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
+    console.log('[E2E 3/4] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
     await page.getByRole('button', { name: /Send Unmatched Transfer/i }).click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="last-recon-banner"]')?.textContent?.includes('outcome=UNMATCHED'),
@@ -119,6 +119,14 @@ async function run() {
     assert.ok(tbPill && tbPill.includes('BALANCED (DR = CR)'), `Trial balance must stay balanced, got: ${tbPill}`);
     await page.getByText('INVOICE_VOIDED').first().waitFor({ timeout: 10_000 });
 
+    assert.ok(tbPill.includes('matches invoices'), `The ledger must agree with the invoices, got: ${tbPill}`);
+
+    const [csvFile] = await Promise.all([
+      page.waitForEvent('download', { timeout: 10_000 }),
+      page.getByRole('button', { name: /Export CSV/i }).click(),
+    ]);
+    assert.equal(csvFile.suggestedFilename(), 'rentledger-gl.csv');
+
     const csvOk = await page.evaluate(async (apiUrl) => {
       const tok = localStorage.getItem('rentledger_access_token');
       const bRes = await fetch(`${apiUrl}/v1/buildings`, { headers: { Authorization: `Bearer ${tok}` } });
@@ -132,9 +140,55 @@ async function run() {
     }, API_URL);
     assert.equal(csvOk, true, 'CSV General Ledger export must return BALANCED=true');
 
-    await ctx.close();
     console.log('  -> PASS: Manual Match, Void Reversal JE, 7-Account Balanced Trial Balance & CSV verified!');
-    console.log('\n[RENTLEDGER E2E ALL 3 REAL BROWSER JOURNEYS PASSED!]');
+
+    console.log('[E2E 4/4] New Lease -> Invitation Code -> New Tenant sees only that lease...');
+    const unit = `E${Date.now().toString().slice(-6)}`;
+    await page.getByRole('button', { name: /Leases & Deposits/i }).click();
+    const leaseForm = page.locator('form').filter({ hasText: 'Onboard New Apartment Lease' });
+    await leaseForm.locator('input').nth(0).fill(unit);
+    await leaseForm.locator('input').nth(1).fill('E2E Tenant');
+    await leaseForm.getByRole('button', { name: /Create Lease/i }).click();
+    await page
+      .getByTestId('lease-card')
+      .filter({ hasText: unit })
+      .getByRole('button', { name: /Invite the tenant/i })
+      .click();
+    const code = await page.getByTestId('invitation-code').textContent({ timeout: 10_000 });
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: /Register with a code/i }).click();
+    await page.getByLabel(/Invitation code/i).fill(code ?? '');
+    const fields = page.locator('form input');
+    await fields.nth(0).fill('E2E Tenant');
+    await fields.nth(1).fill(`${unit.toLowerCase()}@example.test`);
+    await fields.nth(2).fill('a password for this test');
+    await page.getByRole('button', { name: /Create Account/i }).click();
+    await page.getByTestId('tenant-isolation-badge').filter({ hasText: unit }).waitFor({ timeout: 15_000 });
+    assert.equal(await page.getByTestId('invoice-row').count(), 0, 'A new tenant must not see invoices of anybody else');
+
+    // The landlord settles the lease. The tenant can still sign in, and enter the code of a next lease
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: /Landlord Demo/i }).click();
+    await page.getByTestId('trial-balance-pill').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: /Leases & Deposits/i }).click();
+    await page
+      .getByTestId('lease-card')
+      .filter({ hasText: unit })
+      .getByRole('button', { name: /Move-Out Deposit Settlement/i })
+      .click();
+    await page.getByRole('button', { name: /Confirm Settlement/i }).click();
+    await page.getByTestId('lease-notice').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: 'Sign In', exact: true }).first().click();
+    await fields.nth(0).fill(`${unit.toLowerCase()}@example.test`);
+    await fields.nth(1).fill('a password for this test');
+    await page.locator('form button[type=submit]').click();
+    await page.getByRole('heading', { name: /no active lease/i }).waitFor({ timeout: 15_000 });
+
+    await ctx.close();
+    console.log('  -> PASS: Invitation, the scope of a new tenant and the way to a next lease verified.');
+    console.log('\n[RENTLEDGER E2E ALL 4 REAL BROWSER JOURNEYS PASSED!]');
   } finally {
     await browser.close();
   }

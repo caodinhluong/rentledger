@@ -13,19 +13,21 @@ import java.util.UUID;
 public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
     List<Invoice> findByBuildingIdOrderByIssuedAtDesc(UUID buildingId);
 
-    List<Invoice> findByBuildingIdAndUnitCodeOrderByIssuedAtDesc(UUID buildingId, String unitCode);
+    List<Invoice> findByLeaseIdOrderByIssuedAtDesc(UUID leaseId);
 
-    List<Invoice> findByLeaseIdAndStatusIn(UUID leaseId, List<String> statuses);
+    boolean existsByLeaseIdAndBillingPeriodAndKindAndStatusNot(UUID leaseId, String billingPeriod, String kind, String status);
 
-    boolean existsByLeaseIdAndBillingPeriodAndStatusNot(UUID leaseId, String billingPeriod, String status);
+    @Query("SELECT i.leaseId FROM Invoice i WHERE i.id = :id")
+    Optional<UUID> findLeaseId(@Param("id") UUID id);
 
-    Optional<Invoice> findByReferenceCode(String referenceCode);
+    @Query("SELECT i.id FROM Invoice i WHERE i.referenceCode = :refCode")
+    Optional<UUID> findIdByReferenceCode(@Param("refCode") String refCode);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT i FROM Invoice i WHERE i.id = :id")
     Optional<Invoice> findByIdForUpdate(@Param("id") UUID id);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT i FROM Invoice i WHERE i.referenceCode = :refCode")
-    Optional<Invoice> findByReferenceCodeForUpdate(@Param("refCode") String refCode);
+    @Query("SELECT i FROM Invoice i WHERE i.leaseId = :leaseId AND i.status IN ('UNPAID', 'PARTIALLY_PAID') ORDER BY i.billingPeriod, i.id")
+    List<Invoice> findOpenForUpdate(@Param("leaseId") UUID leaseId);
 }

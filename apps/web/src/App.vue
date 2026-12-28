@@ -21,11 +21,12 @@ import {
   ShieldCheck,
   Zap,
 } from 'lucide-vue-next';
-import { api, canRole, formatVnd, type TierBreakdown } from './api';
+import { api, canRole, daysInMonth, formatVnd, type TierBreakdown } from './api';
 import { useRentStore } from './stores/rentStore';
 import AuthGate from './components/AuthGate.vue';
 import ReconciliationQueue from './components/ReconciliationQueue.vue';
 import LeasesDepositView from './components/LeasesDepositView.vue';
+import FirstSteps from './components/FirstSteps.vue';
 
 const store = useRentStore();
 const activeTab = ref<'invoices' | 'queue' | 'leases' | 'ledger' | 'issue'>('invoices');
@@ -38,11 +39,14 @@ const actionError = ref('');
 // Issue new invoice form state
 const formLeaseId = ref('');
 const formPeriod = ref('2027-01');
-const formDaysOccupied = ref(30);
+/** Empty: the whole month. */
+const formDaysOccupied = ref<number | ''>('');
+const formDaysInMonth = computed(() => daysInMonth(formPeriod.value));
 const formElecMeter = ref(0);
 const formWaterMeter = ref(0);
 const formAutoApplyCredit = ref(true);
 const issueMessage = ref('');
+const ledgerError = ref('');
 
 onMounted(() => {
   void store.checkSession();
@@ -169,6 +173,30 @@ async function handleVoidInvoice() {
   }
 }
 
+/** Also after moving out: the account stays, and the next lease comes with a new code. */
+const needsFirstSteps = computed(
+  () =>
+    !store.loading &&
+    !store.error &&
+    (store.buildings.length === 0 ||
+      (store.user?.role === 'TENANT' && store.overview !== null && !store.overview.leases.some((l) => l.active))),
+);
+
+async function downloadCsv() {
+  if (!store.overview) return;
+  ledgerError.value = '';
+  try {
+    const url = URL.createObjectURL(await api.ledgerCsv(store.overview.building.id));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'rentledger-gl.csv';
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    ledgerError.value = err instanceof Error ? err.message : 'Export failed';
+  }
+}
+
 async function submitNewInvoice() {
   if (!formLeaseId.value) return;
   busy.value = true;
@@ -177,8 +205,7 @@ async function submitNewInvoice() {
     const res = await api.issueInvoice({
       leaseId: formLeaseId.value,
       billingPeriod: formPeriod.value,
-      daysOccupied: formDaysOccupied.value,
-      daysInMonth: 30,
+      daysOccupied: formDaysOccupied.value || formDaysInMonth.value,
       newElecMeter: formElecMeter.value,
       newWaterMeter: formWaterMeter.value,
       autoApplyCredit: formAutoApplyCredit.value,
@@ -200,7 +227,7 @@ async function submitNewInvoice() {
     Checking RentLedger session...
   </div>
 
-  <AuthGate v-else-if="!store.user" @authenticated="(u) => store.setAuthenticated(u)" />
+  <AuthGate v-else-if="!store.user" :demo="store.demo" @authenticated="(u) => store.setAuthenticated(u)" />
 
   <div v-else class="min-h-screen bg-[#070b13] text-slate-100">
     <!-- Header -->
@@ -214,14 +241,14 @@ async function submitNewInvoice() {
             <div class="flex items-center gap-2">
               <span class="font-semibold tracking-tight text-white">RentLedger</span>
               <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                v2.0
+                v2.1
               </span>
               <span
                 v-if="store.user.role === 'TENANT'"
                 data-testid="tenant-isolation-badge"
                 class="rounded bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300"
               >
-                TENANT PORTAL · UNIT {{ store.user.unitCode }}
+                TENANT PORTAL · {{ store.user.unitCode ? `UNIT ${store.user.unitCode}` : 'NO LEASE YET' }}
               </span>
             </div>
             <p class="text-[11px] text-slate-400">
@@ -236,13 +263,14 @@ async function submitNewInvoice() {
             data-testid="trial-balance-pill"
             class="hidden lg:flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px]"
             :class="
-              store.overview.kpi.ledgerBalanced
+              store.overview.kpi.ledgerBalanced && store.overview.integrity.ok
                 ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
                 : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
             "
           >
             <Scale class="h-3.5 w-3.5" />
             Trial Balance: {{ store.overview.kpi.ledgerBalanced ? 'BALANCED (DR = CR)' : 'IMBALANCED' }}
+            {{ store.overview.integrity.ok ? '· matches invoices' : '· DIFFERS FROM INVOICES' }}
           </div>
           <button
             type="button"
@@ -328,6 +356,12 @@ async function submitNewInvoice() {
       <div v-if="store.error" class="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-sm text-rose-200">
         {{ store.error }}
       </div>
+
+      <FirstSteps
+        v-if="needsFirstSteps"
+        :role="store.user.role"
+        @done="store.checkSession()"
+      />
 
       <template v-if="store.overview">
         <!-- KPI Strip -->
@@ -478,7 +512,7 @@ async function submitNewInvoice() {
                       <span class="font-mono">{{ formatVnd(store.selectedInvoice.waterAmountVnd + store.selectedInvoice.serviceFeeVnd) }}</span>
                     </div>
                     <div v-if="store.selectedInvoice.lateFeeVnd > 0" class="flex justify-between text-rose-300">
-                      <span>Late Fee (Account 4300)</span>
+                      <span>{{ store.selectedInvoice.kind === 'SETTLEMENT' ? 'Damage beyond the deposit' : 'Late Fee' }} (Account 4300)</span>
                       <span class="font-mono">+{{ formatVnd(store.selectedInvoice.lateFeeVnd) }}</span>
                     </div>
                     <div v-if="store.selectedInvoice.creditAppliedVnd > 0" class="flex justify-between text-sky-300">
@@ -538,7 +572,7 @@ async function submitNewInvoice() {
               </div>
 
               <!-- Bank Webhook Simulator (Accountant / Landlord) -->
-              <div v-if="isAccountant" class="border-t border-slate-800 pt-4 space-y-2.5">
+              <div v-if="isAccountant && store.demo" class="border-t border-slate-800 pt-4 space-y-2.5">
                 <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                   <Zap class="h-3.5 w-3.5 text-amber-400" />
                   Bank / SePay Webhook Auto-Reconciliation Simulator
@@ -661,15 +695,21 @@ async function submitNewInvoice() {
                   Total DR {{ formatVnd(store.overview.trialBalance.totalDebits) }} = Total CR
                   {{ formatVnd(store.overview.trialBalance.totalCredits) }}
                 </span>
-                <a
-                  :href="api.ledgerCsvUrl(store.overview.building.id)"
-                  download="rentledger-gl.csv"
+                <button
+                  type="button"
                   class="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                  @click="downloadCsv()"
                 >
                   <Download class="h-3.5 w-3.5" /> Export CSV
-                </a>
+                </button>
               </div>
             </div>
+            <p v-if="ledgerError" role="alert" class="px-5 py-2 text-xs text-rose-300">{{ ledgerError }}</p>
+            <p v-if="!store.overview.integrity.ok" data-testid="integrity-warning" role="alert" class="border-b border-rose-500/40 bg-rose-950/40 px-5 py-2.5 text-xs text-rose-200">
+              The ledger does not agree with invoices and leases. Receivables {{ formatVnd(store.overview.integrity.receivableDiffVnd) }}, tenant credit
+              {{ formatVnd(store.overview.integrity.creditDiffVnd) }}, deposits {{ formatVnd(store.overview.integrity.depositDiffVnd) }}. Compare the
+              payments with your bank statement before you settle or bill anything else.
+            </p>
             <table class="w-full text-left text-xs">
               <thead class="bg-slate-950/60 font-mono text-[10px] uppercase text-slate-400">
                 <tr>
@@ -773,11 +813,11 @@ async function submitNewInvoice() {
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-slate-400 mb-1">Billing Period (YYYY-MM)</label>
-                <input v-model="formPeriod" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
+                <input v-model="formPeriod" type="month" required class="[color-scheme:dark] w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
               </div>
               <div>
-                <label class="block text-slate-400 mb-1">Days Occupied (out of 30)</label>
-                <input v-model.number="formDaysOccupied" type="number" min="1" max="30" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
+                <label class="block text-slate-400 mb-1">Days Occupied (empty: all {{ formDaysInMonth }})</label>
+                <input v-model.number="formDaysOccupied" type="number" min="1" :max="formDaysInMonth" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white" />
               </div>
             </div>
             <div class="grid grid-cols-2 gap-3">

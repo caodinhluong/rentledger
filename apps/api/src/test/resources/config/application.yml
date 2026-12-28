@@ -1,0 +1,9 @@
+# On top of the application's own file.
+spring:
+  datasource:
+    # Not the database of `make up`.
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5436/rentledger_test}
+rentledger:
+  webhook-secret: test-only-webhook-secret-of-the-integration-tests
+  jwt-secret: test-only-jwt-secret-of-the-integration-tests
+  demo: true

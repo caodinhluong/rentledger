@@ -22,7 +22,7 @@ public class JournalEntry {
     @Column(name = "event_type", nullable = false)
     private String eventType; // INVOICE_ISSUED | PAYMENT_RECONCILED | OVERPAYMENT_CREDIT
 
-    @Column(nullable = false)
+    @Column(columnDefinition = "TEXT", nullable = false)
     private String description;
 
     @Column(name = "external_ref")

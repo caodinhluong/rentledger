@@ -4,13 +4,16 @@ import dev.rentledger.entity.Building;
 import dev.rentledger.entity.Invoice;
 import dev.rentledger.entity.UnitLease;
 import dev.rentledger.repo.BuildingRepository;
+import dev.rentledger.repo.UnitLeaseRepository;
 import dev.rentledger.security.AuthService;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
+/** Sample data and accounts with public passwords. */
 @Component
+@ConditionalOnProperty(name = "rentledger.demo", havingValue = "true")
 public class DemoSeeder implements ApplicationRunner {
 
     private final BuildingRepository buildingRepo;
@@ -18,7 +21,7 @@ public class DemoSeeder implements ApplicationRunner {
     private final BillingService billingService;
     private final ReconciliationService reconciliationService;
     private final AuthService authService;
-    private final boolean autoSeed;
+    private final UnitLeaseRepository leaseRepo;
 
     public DemoSeeder(
             BuildingRepository buildingRepo,
@@ -26,28 +29,29 @@ public class DemoSeeder implements ApplicationRunner {
             BillingService billingService,
             ReconciliationService reconciliationService,
             AuthService authService,
-            @Value("${rentledger.auto-seed:true}") boolean autoSeed
+            UnitLeaseRepository leaseRepo
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseService = leaseService;
         this.billingService = billingService;
         this.reconciliationService = reconciliationService;
         this.authService = authService;
-        this.autoSeed = autoSeed;
+        this.leaseRepo = leaseRepo;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        if (!autoSeed) {
-            return;
-        }
-        // Always ensure demo RBAC accounts exist
         authService.seedDemoUsers();
-
-        if (buildingRepo.count() > 0) {
-            return;
+        if (buildingRepo.count() == 0) {
+            seedBuilding();
         }
+        buildingRepo.findAll().stream()
+                .flatMap(b -> leaseRepo.findByBuildingIdAndUnitCodeAndActiveTrue(b.getId(), "P302").stream())
+                .findFirst()
+                .ifPresent(lease -> authService.assignDemoTenant(lease.getId()));
+    }
 
+    private void seedBuilding() {
         Building b = new Building();
         b.setName("Sunrise Residence Hung Yen");
         b.setAddress("28 Nguyen Van Linh, Hung Yen");
@@ -60,14 +64,14 @@ public class DemoSeeder implements ApplicationRunner {
         b.setServiceFeePerPersonVnd(150_000L);
         Building savedBuilding = buildingRepo.save(b);
 
-        record SeedRoom(String code, String tenant, int occ, long rent, long deposit, int prevE, int newE, int prevW, int newW, int days, String payMode) {}
+        record SeedRoom(String code, String tenant, int occ, long rent, long deposit, int prevE, int newE, int prevW, int newW, Integer days, String payMode) {}
         var rooms = java.util.List.of(
-                new SeedRoom("P101", "Nguyen Minh Quan", 2, 4_200_000L, 4_200_000L, 1200, 1465, 80, 89, 30, "FULL"),
-                new SeedRoom("P102", "Tran Thi Huyen Trang", 1, 3_500_000L, 3_500_000L, 840, 960, 45, 50, 30, "FULL"),
-                new SeedRoom("P201", "Le Hoang Nam", 2, 4_500_000L, 4_500_000L, 2110, 2450, 110, 121, 30, "PARTIAL"),
-                new SeedRoom("P202", "Pham Tuan Kiet", 2, 4_500_000L, 4_500_000L, 950, 1280, 62, 71, 30, "UNPAID"),
+                new SeedRoom("P101", "Nguyen Minh Quan", 2, 4_200_000L, 4_200_000L, 1200, 1465, 80, 89, null, "FULL"),
+                new SeedRoom("P102", "Tran Thi Huyen Trang", 1, 3_500_000L, 3_500_000L, 840, 960, 45, 50, null, "FULL"),
+                new SeedRoom("P201", "Le Hoang Nam", 2, 4_500_000L, 4_500_000L, 2110, 2450, 110, 121, null, "PARTIAL"),
+                new SeedRoom("P202", "Pham Tuan Kiet", 2, 4_500_000L, 4_500_000L, 950, 1280, 62, 71, null, "UNPAID"),
                 new SeedRoom("P301", "Do Quang Huy", 1, 3_800_000L, 3_800_000L, 500, 685, 30, 36, 18, "UNPAID"),
-                new SeedRoom("P302", "Vu Thi Mai Anh", 2, 5_000_000L, 5_000_000L, 1600, 2030, 95, 108, 30, "UNPAID")
+                new SeedRoom("P302", "Vu Thi Mai Anh", 2, 5_000_000L, 5_000_000L, 1600, 2030, 95, 108, null, "UNPAID")
         );
 
         int txSeq = 1;
@@ -85,7 +89,7 @@ public class DemoSeeder implements ApplicationRunner {
             ), "system");
 
             Invoice inv = billingService.issueMonthlyInvoice(new BillingService.IssueInvoiceRequest(
-                    savedLease.getId(), "2026-12", r.days(), 30, r.newE(), r.newW(), true
+                    savedLease.getId(), "2026-12", r.days(), null, r.newE(), r.newW(), true
             ), "system");
 
             if ("FULL".equals(r.payMode())) {

@@ -37,9 +37,6 @@ public class AuthInterceptor implements HandlerInterceptor {
 
         String header = request.getHeader("Authorization");
         String token = (header != null && header.startsWith("Bearer ")) ? header.substring(7).trim() : null;
-        if (token == null || token.isBlank()) {
-            token = request.getParameter("token"); // Optional query token for CSV downloads
-        }
 
         Optional<AuthPrincipal> principalOpt = token != null ? authService.parseAccessToken(token) : Optional.empty();
         if (principalOpt.isEmpty()) {

@@ -1,4 +1,4 @@
-# RentLedger v2.0
+# RentLedger v2.1
 
 **FinTech Apartment Billing, 7-Account Double-Entry Accounting & VietQR Auto-Reconciliation Engine — Java 21 + Spring Boot 3.4 + PostgreSQL 16 + Vue 3 / Pinia.**
 
@@ -6,17 +6,17 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
 
 ---
 
-## Key Engineering Highlights (v2.0)
+## Key Engineering Highlights
 
-- **3-Tier FinTech RBAC & Tenant Unit Isolation (`PBKDF2WithHmacSHA256` + HS256 JWT):** Zero-dependency JDK 21 cryptography with role hierarchy (`TENANT < ACCOUNTANT < LANDLORD`). Tenants see **only** their assigned apartment unit (`P302`) and dynamic VietQR (`403 Forbidden` on any other unit), while Accountants and Landlords operate billing, reconciliation, deposits, reversals, and audit logs.
-- **7-Account Immutable Double-Entry General Ledger (`LedgerService.java`):** Enforces `SUM(Debits) == SUM(Credits)` on every transaction across `1100 Bank Cash`, `1200 Accounts Receivable`, `2100 Tenant Advance Credit`, `2200 Security Deposit Liability`, `4100 Rental Revenue`, `4200 Utility & Service Revenue`, and `4300 Late Fee & Damage Recovery Revenue`, with live Trial Balance verification and RFC-4180 CSV General Ledger export.
-- **Advisory-Lock + Pessimistic-Write Bank Reconciliation (`ReconciliationService.java`):** Verifies constant-time **HMAC-SHA256** (`X-RentLedger-Signature`), acquires `pg_advisory_xact_lock(hashtext(externalTxId))` to serialize simultaneous duplicate replays cleanly without 500 errors, locks `Invoice` and `UnitLease` with `PESSIMISTIC_WRITE`, regenerates VietQR after partial payments, credits overpayments to Account `2100`, and routes missing-memo transfers to the **Manual Reconciliation Queue**.
+- **Roles & Invitations (`PBKDF2WithHmacSHA256` + HS256 JWT):** Role hierarchy `TENANT < ACCOUNTANT < LANDLORD`. Nobody registers without an invitation: the landlord creates a code that works once, for seven days, for one lease or for an accountant. A tenant sees **only that lease** and its invoices, not those of earlier tenants of the same unit.
+- **7-Account Immutable Double-Entry General Ledger (`LedgerService.java`):** Enforces `SUM(Debits) == SUM(Credits)` on every transaction across `1100 Bank Cash`, `1200 Accounts Receivable`, `2100 Tenant Advance Credit`, `2200 Security Deposit Liability`, `4100 Rental Revenue`, `4200 Utility & Service Revenue`, and `4300 Late Fee & Damage Recovery Revenue`, with live Trial Balance verification and RFC-4180 CSV General Ledger export. PostgreSQL refuses unbalanced entries and changes of posted ones, and an **integrity check** compares the ledger with the open invoices, tenant credit and deposits.
+- **Advisory-Lock + Pessimistic-Write Bank Reconciliation (`ReconciliationService.java`):** Verifies constant-time **HMAC-SHA256** (`X-RentLedger-Signature`), acquires `pg_advisory_xact_lock(hashtext(externalTxId))` to serialize simultaneous duplicate replays cleanly without 500 errors, locks `UnitLease` and then `Invoice` with `PESSIMISTIC_WRITE` (the same order everywhere, see ADR-08), regenerates VietQR after partial payments, credits overpayments to Account `2100`, and routes missing-memo transfers to the **Manual Reconciliation Queue**.
 - **Automatic Credit Offset (`2100`), Immutable Void Reversals & Move-Out Deposit Settlement (`2200`):**
   - Issuing next month's invoice automatically offsets `UnitLease.creditBalanceVnd` (`DR 2100 / CR 1200`) and recalculates the net VietQR.
   - Voiding an unpaid invoice never deletes history — it posts an offsetting **Credit Memo Reversal** (`DR 4100/4200/4300 / CR 1200`) and rolls back meter readings cleanly.
-  - Move-out settlement (`POST /v1/leases/{id}/settle-deposit`) atomically releases Account `2200` Deposit + Account `2100` Credit, deducts open AR + damage fees, and posts exact tenant cash refund (`CR 1100`) in one balanced entry.
+  - Move-out settlement (`POST /v1/leases/{id}/settle-deposit`) atomically releases Account `2200` Deposit + Account `2100` Credit, deducts open AR + damage fees, and posts exact tenant cash refund (`CR 1100`) in one balanced entry. Damage beyond the deposit becomes an invoice with its own VietQR.
 - **Vietnam EVN 6-Tier Progressive Tariff + Late Fee Engine (`BillingEngine.java`):** Exact `BigDecimal` math across all 6 EVN brackets (`0–50` to `401+ kWh`), mid-month proration rounded to 1,000 VND, and overdue late fees (`1%/day` capped at `10%`, `50k VND` floor).
-- **Vue 3 + Pinia 5-Tab FinTech Workbench:** Canvas VietQR rendering, EVN breakdown inspector, Unmatched Reconciliation Queue, Lease/Deposit Settlement calculator with live refund preview, 7-account Trial Balance & Audit Trail, and 1-click Bank Webhook Simulator.
+- **Vue 3 + Pinia 5-Tab FinTech Workbench:** Canvas VietQR rendering, EVN breakdown inspector, Unmatched Reconciliation Queue, Lease/Deposit Settlement calculator with live refund preview, 7-account Trial Balance & Audit Trail, and, in demo mode, a 1-click Bank Webhook Simulator.
 
 ---
 
@@ -25,68 +25,100 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
 ```mermaid
 flowchart LR
     Vue["Vue 3 + Pinia Workbench<br/>(5 Tabs · RBAC · Canvas VietQR · Queue)"] -->|"JWT Bearer REST"| API["Java 21 + Spring Boot 3.4<br/>(RBAC · Billing · Double-Entry · VietQR)"]
-    Bank["Bank / SePay Webhook"] -->|"HMAC-SHA256 POST /v1/webhooks/bank"| API
-    API -->|"pg_advisory_xact_lock (externalTxId)<br/>PESSIMISTIC_WRITE (Invoice & Lease)<br/>SUM(DR) == SUM(CR)"| PG[("PostgreSQL 16<br/>Accounts 1100..4300")]
+    Bank["Bank notification gateway"] -->|"HMAC-SHA256 POST /v1/webhooks/bank"| API
+    API -->|"pg_advisory_xact_lock (externalTxId)<br/>PESSIMISTIC_WRITE (Lease, then Invoice)<br/>SUM(DR) == SUM(CR)"| PG[("PostgreSQL 16<br/>Accounts 1100..4300")]
     API -->|"CSV GL Export & Audit Trail"| GL["Trial Balance & General Ledger"]
 ```
 
-FinTech Architectural Decision Records (ADR-01 → ADR-07) live in [docs/architecture.md](docs/architecture.md).
+FinTech Architectural Decision Records (ADR-01 → ADR-10) live in [docs/architecture.md](docs/architecture.md).
 
 ---
 
-## Quickstart (1 Command)
+## Quickstart
 
 ```bash
-cp .env.example .env
-docker compose up --build
+make up
 ```
 
+`make up` creates `.env` with two random secrets (`make env`), builds the images and starts them. The API does not start without secrets of at least 32 characters.
+
 - **Vue 3 Billing & Ledger Dashboard:** http://localhost:5174
-- **Java 21 Spring Boot Swagger UI:** http://localhost:8081/docs
+- **Java 21 Spring Boot Swagger UI (demo mode only):** http://localhost:8081/docs
 - **Health Diagnostics:** http://localhost:8081/health
 
-### Seeded Demo RBAC Accounts (1-Click Sign-In on Login Screen)
+`make down` stops everything and keeps the data. `make reset` **deletes the database**.
+
+### Real use
+
+Set `DEMO=false`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` (12 characters or more) in `.env` before the first start. The landlord signs in, sets up the building, adds the leases and sends every tenant an invitation code. In this mode the demo accounts cannot sign in, not even in a database that was a demo before, and simulated transfers and `/docs` do not exist.
+
+Limits to know about:
+
+- **One landlord per installation.** Every accountant and landlord sees every building.
+- **The webhook has a format of its own** (`externalTxId`, `bankCode`, `amountVnd`, `memo`, signed with `X-RentLedger-Signature`). No bank or SePay sends it, so an adapter is needed in between.
+- Name, bank account and prices of a building cannot be edited yet.
+- Money that arrives after a settlement is shown as credit to pay back, but the repayment itself cannot be booked yet.
+- The form for a new lease does not ask for occupants, phone and first meter readings, and sends sample values. Use `POST /v1/leases` for real ones.
+- Put HTTPS in front before anybody signs in over a network.
+
+### Upgrading from 2.0
+
+1. Back up the database, and set both secrets in `.env`. The published ones are refused, and new ones sign everybody out.
+2. Start 2.1. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
+3. Damage beyond a deposit gets the invoice that 2.0 did not create. If the header still says that the ledger differs from the invoices, payments were lost in 2.0: compare with your bank statement.
+4. Open invoices of units with more than 8 letters and digits keep a code that transfers are not recognised by. Match those by hand.
+5. Tenants chose their unit themselves in 2.0, so their accounts have no lease after the upgrade. Send each of them a new invitation code, which they enter after signing in.
+
+### Demo accounts (`DEMO=true`)
 
 | Role | Email | Password | Permissions |
 |---|---|---|---|
 | **Landlord** | `landlord@rentledger.dev` | `rentledger123` | Full access: Leases, Deposit Settlements (`2200`), Void Reversals, Batch Billing, Audit Logs |
 | **Accountant** | `accountant@rentledger.dev` | `rentledger123` | Issue EVN Bills, Apply Credit (`2100`), Late Fees, Manual Reconciliation Queue, GL CSV Export |
-| **Tenant (P302)** | `tenant@rentledger.dev` | `rentledger123` | Strictly isolated read-only portal for Unit `P302` invoices & live VietQR |
+| **Tenant (P302)** | `tenant@rentledger.dev` | `rentledger123` | Read-only portal for the current lease of `P302` & live VietQR |
 
 Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` security deposits, paid/partial/prorated/EVN Tier-6 invoices, and 1 seeded `UNMATCHED` bank transfer ready in the Reconciliation Queue) auto-seeds with a balanced Trial Balance on startup.
 
 ---
 
-## 5-Layer Testing Pyramid & Verified Results
+## Tests
 
-| Layer | Scope & Stack | Command | Verified Result |
+| Layer | Scope | Command | Tests |
 |---|---|---|---|
-| **Layer 1: Unit** | Java 21 JUnit 5 + **JaCoCo Coverage** (`BillingEngine`, `VietQrGenerator`, `AuthCrypto`, `LedgerInvariant`, `CsvExportEngine`) | `make test-java` | **12/12 PASS** (`dev.rentledger.domain`: **98.0%** instruction coverage, `731/746`) |
-| **Layer 2: Component** | Vue 3 + Pinia + `@vue/test-utils` + happy-dom (`AuthGate`, `ReconciliationQueue`, `LeasesDepositView`) | `make test-web` | **3/3 PASS** (JWT login, manual webhook match, move-out deposit settlement math & RBAC guard) |
-| **Layer 3: Real Postgres Integration** | `@SpringBootTest` + Real PostgreSQL 16 (`RentLedgerIntegrationIT`) | `make test-java-all` | **2/2 PASS** (Tenant P302 isolation, Deposit `2200`, EVN + duplicate `409`, HMAC, Overpay → Auto-Credit `2100`, Unmatched → Manual Match `409`, Late Fee, Void Reversal, Move-Out Settlement, CSV, `DR == CR`) |
-| **Layer 4: FinTech Concurrency Stress** | `@SpringBootTest` + Real PostgreSQL 16 (`RentLedgerStressIT`) | Included in `make test-java-all` | **2/2 PASS** (`0.947s`: **20 parallel duplicate replays** → exact `1` processed + `19` deduplicated; **12 concurrent 500k partial payments** on `4.5M` bill → exact `4.5M` PAID + `1.5M` Account `2100` credit + `DR == CR`) |
-| **Layer 5: Real Browser E2E** | Full stack (Postgres 16 + Java 21 JAR + Vue 3 Preview) + Playwright Chromium | `make test-e2e` | **3/3 Journeys PASS** (Tenant P302 isolation → Landlord EVN bill, VietQR, Partial, Overpay `2100`, Replay Dedup → Unmatched Manual Match, Void Reversal JE, Balanced Trial Balance & CSV) |
+| **1: Unit** | Billing, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 14 |
+| **2: Component** | Sign-in, invitations, first setup, manual match, settlement (Vitest) | `make test-web` | 7 |
+| **3: Integration** | Access, input, ledger rules of the database, races, upgrade of a 2.0 database (Spring Boot + PostgreSQL 16) | `make test-java-all` | 27 |
+| **4: Stress** | 20 replays of one transfer, 12 partial payments at once | in `make test-java-all` | 2 |
+| **5: Browser** | Docker images + Chromium, from the demo tenant to a newly invited one | `make up`, then `make test-e2e` | 4 journeys |
+
+CI runs all of them, and checks that the API refuses to start without secrets.
 
 ---
 
-## API Reference (v2.0)
+## API Reference
 
 | Method & Path | Role / Guard | Purpose |
 |---|---|---|
-| `GET /health` | Public | Health check (Java version, building & invoice counts) |
-| `POST /v1/auth/login`, `/register`, `/refresh` | Public | PBKDF2 + HS256 JWT authentication |
-| `GET /v1/auth/me` | Tenant+ | Current authenticated principal & unit scope |
-| `GET /v1/buildings`, `/v1/buildings/{id}/overview` | Tenant+ (Scoped) | Role-aware building overview (Tenants see only their own unit) |
-| `GET /v1/invoices/{id}` | Tenant+ (Unit Check) | Fetch invoice details (blocks cross-unit access with `403`) |
+| `GET /health` | Public | Health check including the database, and whether this is a demo |
+| `POST /v1/auth/login`, `/refresh` | Public | PBKDF2 + HS256 JWT authentication |
+| `POST /v1/auth/register` | Invitation code | New tenant or accountant |
+| `POST /v1/auth/redeem` | Tenant | Attach an existing account to a lease |
+| `POST /v1/invitations` | Landlord | Create a code for a lease or an accountant |
+| `GET /v1/auth/me` | Tenant+ | Current account & lease |
+| `GET /v1/buildings`, `/v1/buildings/{id}/overview` | Tenant+ (Scoped) | Role-aware building overview (Tenants see only their own lease) |
+| `POST /v1/buildings` | Landlord | Set up a building |
+| `GET /v1/invoices/{id}` | Tenant+ (Lease Check) | Fetch invoice details (`403` for invoices of other leases) |
 | `POST /v1/invoices` | Accountant+ | Issue EVN monthly invoice + auto-apply Account `2100` credit |
 | `POST /v1/buildings/{id}/batch-bill` | Landlord | Batch issue invoices across multiple active leases |
 | `POST /v1/invoices/{id}/apply-credit` | Accountant+ | Offset invoice AR using Tenant Advance Credit (`DR 2100 / CR 1200`) |
 | `POST /v1/invoices/{id}/apply-late-fee` | Accountant+ | Assess overdue late fee (`DR 1200 / CR 4300`) & regenerate VietQR |
 | `POST /v1/invoices/{id}/void` | Landlord | Immutable Credit Memo Reversal (`DR 4100/4200/4300 / CR 1200`) |
 | `POST /v1/leases`, `POST /v1/leases/{id}/settle-deposit` | Landlord | Onboard lease + Security Deposit (`2200`) & move-out settlement |
-| `POST /v1/webhooks/bank` | HMAC-SHA256 | Production bank/SePay auto-reconciliation endpoint |
+| `POST /v1/webhooks/bank` | HMAC-SHA256 | Bank transfers in the format above; `5xx` means send again |
+| `POST /v1/webhooks/simulate` | Accountant+ (demo mode only) | Books a transfer that no bank sent, with an audit record |
 | `GET /v1/webhooks/unmatched`, `POST /v1/webhooks/{id}/manual-match` | Accountant+ | Inspect & manually match missing-memo transfers |
 | `GET /v1/buildings/{id}/trial-balance`, `/ledger.csv` | Accountant+ | Live 7-account Trial Balance proof & RFC-4180 CSV General Ledger |
+| `GET /v1/buildings/{id}/ledger-integrity` | Accountant+ | Ledger minus invoices, credit and deposits: three zeros when all is well |
 | `GET /v1/audit-logs` | Accountant+ | Governance audit trail |
 
 ---
@@ -95,6 +127,6 @@ Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` sec
 
 | Layer | Technology |
 |---|---|
-| Backend & FinTech Core | Java 21, Spring Boot 3.4, Spring Data JPA, SpringDoc OpenAPI, JUnit 5, JaCoCo |
+| Backend & FinTech Core | Java 21, Spring Boot 3.4, Spring Data JPA, Flyway, SpringDoc OpenAPI, JUnit 5, JaCoCo |
 | Frontend | Vue 3 (`<script setup>`), Pinia, Vite 6, TypeScript, Tailwind CSS v4, `qrcode` |
-| Data & Infra | PostgreSQL 16 (`pg_advisory_xact_lock` + `PESSIMISTIC_WRITE`), Redis 7, Docker Compose, GitHub Actions (5-Layer CI) |
+| Data & Infra | PostgreSQL 16 (`pg_advisory_xact_lock` + `PESSIMISTIC_WRITE`), Docker Compose, GitHub Actions (5-Layer CI) |

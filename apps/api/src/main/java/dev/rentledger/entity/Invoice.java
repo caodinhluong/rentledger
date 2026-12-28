@@ -1,18 +1,25 @@
 package dev.rentledger.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import dev.rentledger.domain.VietQrGenerator;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "invoices", indexes = {
-        @Index(name = "idx_invoices_ref_code", columnList = "reference_code", unique = true),
-        @Index(name = "idx_invoices_building_period", columnList = "building_id, billing_period")
-})
+@Table(name = "invoices")
 public class Invoice {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
+
+    /** Catches a change that forgot the locks of LeaseLocks. */
+    @JsonIgnore
+    @Version
+    private long version;
+
+    @Column(nullable = false)
+    private String kind = "MONTHLY"; // MONTHLY | SETTLEMENT (damage that the deposit did not cover)
 
     @Column(name = "building_id", nullable = false)
     private UUID buildingId;
@@ -66,7 +73,7 @@ public class Invoice {
     private long serviceFeeVnd;
 
     @Column(name = "late_fee_vnd", nullable = false)
-    private long lateFeeVnd = 0L;
+    private long lateFeeVnd = 0L; // Account 4300: late fees, on a SETTLEMENT the damage
 
     @Column(name = "credit_applied_vnd", nullable = false)
     private long creditAppliedVnd = 0L;
@@ -92,7 +99,7 @@ public class Invoice {
     @Column(name = "voided_at")
     private Instant voidedAt;
 
-    @Column(name = "void_reason")
+    @Column(name = "void_reason", columnDefinition = "TEXT")
     private String voidReason;
 
     public long getAmountDueVnd() {
@@ -100,7 +107,36 @@ public class Invoice {
         return Math.max(0L, totalAmountVnd - paidAmountVnd);
     }
 
+    @JsonIgnore
+    public boolean isOpen() {
+        return "UNPAID".equals(status) || "PARTIALLY_PAID".equals(status);
+    }
+
+    /** Money, credit or deposit. The caller books it and holds the locks. */
+    public void addPayment(long amountVnd) {
+        if (amountVnd <= 0 || amountVnd > getAmountDueVnd()) {
+            throw new IllegalArgumentException("Payment of " + amountVnd + " VND does not fit " + referenceCode);
+        }
+        paidAmountVnd += amountVnd;
+        if (getAmountDueVnd() == 0L) {
+            status = "PAID";
+            paidAt = Instant.now();
+        } else {
+            status = "PARTIALLY_PAID";
+        }
+    }
+
+    /** Asks for what is still due. A paid invoice keeps its last code. */
+    public void refreshQr(Building building) {
+        if (getAmountDueVnd() > 0L) {
+            vietqrPayload = VietQrGenerator.buildDynamicPayload(
+                    building.getBankBin(), building.getBankAccountNo(), getAmountDueVnd(), referenceCode);
+        }
+    }
+
     public UUID getId() { return id; }
+    public String getKind() { return kind; }
+    public void setKind(String kind) { this.kind = kind; }
     public UUID getBuildingId() { return buildingId; }
     public void setBuildingId(UUID buildingId) { this.buildingId = buildingId; }
     public UUID getLeaseId() { return leaseId; }

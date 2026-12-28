@@ -4,7 +4,8 @@ import { createPinia, setActivePinia } from 'pinia';
 import AuthGate from '../src/components/AuthGate.vue';
 import ReconciliationQueue from '../src/components/ReconciliationQueue.vue';
 import LeasesDepositView from '../src/components/LeasesDepositView.vue';
-import type { BankWebhookItem, InvoiceItem, LeaseItem } from '../src/api';
+import FirstSteps from '../src/components/FirstSteps.vue';
+import { daysInMonth, type BankWebhookItem, type InvoiceItem, type LeaseItem } from '../src/api';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -30,6 +31,7 @@ const SAMPLE_LEASE: LeaseItem = {
 
 const SAMPLE_INVOICE: InvoiceItem = {
   id: 'inv-1',
+  kind: 'MONTHLY',
   buildingId: 'b-1',
   leaseId: 'lease-1',
   unitCode: 'P302',
@@ -81,6 +83,7 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
             email: 'landlord@rentledger.dev',
             name: 'Building Landlord',
             role: 'LANDLORD',
+            leaseId: null,
             unitCode: null,
           },
         }),
@@ -88,7 +91,9 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
       ),
     );
 
-    const wrapper = mount(AuthGate);
+    expect(mount(AuthGate, { props: { demo: false } }).text()).not.toContain('Demo');
+
+    const wrapper = mount(AuthGate, { props: { demo: true } });
     const landlordBtn = wrapper.findAll('button').find((b) => b.text().includes('Landlord Demo'))!;
     await landlordBtn.trigger('click');
     await flushPromises();
@@ -99,6 +104,61 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     );
     expect(localStorage.getItem('rentledger_access_token')).toBe('jwt-access-1');
     expect(wrapper.emitted('authenticated')?.[0]?.[0]).toMatchObject({ role: 'LANDLORD' });
+  });
+
+  const answer = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const sent = (mock: { mock: { calls: unknown[][] } }) => {
+    const [url, init] = mock.mock.calls.at(-1) as [string, RequestInit];
+    return { path: new URL(url).pathname, body: JSON.parse(String(init.body)) as unknown };
+  };
+
+  it('registers with an invitation code and shows why one is refused', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ error: 'The invitation code is wrong' }, 400));
+    const wrapper = mount(AuthGate, { props: { demo: false } });
+    await wrapper.findAll('button').find((b) => b.text().includes('Register'))!.trigger('click');
+    const [name, email, password, code] = wrapper.findAll('input');
+    await name!.setValue('Lan');
+    await email!.setValue('lan@example.test');
+    await password!.setValue('a long password');
+    await code!.setValue('ABCD-EFGH-JKMN-PQRS');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({
+      path: '/v1/auth/register',
+      body: { name: 'Lan', email: 'lan@example.test', password: 'a long password', inviteCode: 'ABCD-EFGH-JKMN-PQRS' },
+    });
+    expect(wrapper.get('[role=alert]').text()).toBe('The invitation code is wrong');
+    expect(wrapper.emitted('authenticated')).toBeFalsy();
+  });
+
+  it('shows a landlord the code for the tenant of a lease', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(answer({ code: 'ABCD-EFGH-JKMN-PQRS', role: 'TENANT', leaseId: 'lease-1', expiresAt: '2027-01-04T00:00:00Z' }, 201));
+    const props = { buildingId: 'b-1', leases: [SAMPLE_LEASE], invoices: [] };
+    expect(mount(LeasesDepositView, { props: { ...props, userRole: 'ACCOUNTANT' } }).text()).not.toContain('Invite');
+    const wrapper = mount(LeasesDepositView, { props: { ...props, userRole: 'LANDLORD' } });
+    await wrapper.findAll('button').find((b) => b.text().includes('Invite the tenant'))!.trigger('click');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({ path: '/v1/invitations', body: { role: 'TENANT', leaseId: 'lease-1' } });
+    expect(wrapper.get('[data-testid="invitation-code"]').text()).toBe('ABCD-EFGH-JKMN-PQRS');
+  });
+
+  it('offers the right first step to every role', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ user: {} }));
+    const tenant = mount(FirstSteps, { props: { role: 'TENANT' } });
+    await tenant.get('input').setValue('CODE');
+    await tenant.get('form').trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({ path: '/v1/auth/redeem', body: { inviteCode: 'CODE' } });
+    expect(tenant.emitted('done')).toBeTruthy();
+    expect(mount(FirstSteps, { props: { role: 'LANDLORD' } }).text()).toContain('Set up your building');
+    expect(mount(FirstSteps, { props: { role: 'ACCOUNTANT' } }).find('form').exists()).toBe(false);
+  });
+
+  it('knows how long a month is', () => {
+    expect(['2027-01', '2027-02', '2028-02', '2027-04', ''].map(daysInMonth)).toEqual([31, 28, 29, 30, 31]);
   });
 
   it('ReconciliationQueue manually matches an unmatched bank transfer to an open invoice', async () => {

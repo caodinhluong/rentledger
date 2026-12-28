@@ -5,9 +5,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "bank_webhook_events", indexes = {
-        @Index(name = "idx_webhook_external_tx", columnList = "external_tx_id", unique = true)
-})
+@Table(name = "bank_webhook_events")
 public class BankWebhookEvent {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -22,7 +20,7 @@ public class BankWebhookEvent {
     @Column(name = "amount_vnd", nullable = false)
     private long amountVnd;
 
-    @Column(name = "raw_memo", nullable = false)
+    @Column(name = "raw_memo", columnDefinition = "TEXT", nullable = false)
     private String rawMemo;
 
     @Column(name = "extracted_ref_code")

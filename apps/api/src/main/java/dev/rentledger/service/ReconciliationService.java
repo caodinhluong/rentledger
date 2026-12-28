@@ -5,6 +5,7 @@ import dev.rentledger.entity.*;
 import dev.rentledger.repo.*;
 import dev.rentledger.security.AuthService;
 import jakarta.persistence.EntityManager;
+import jakarta.validation.constraints.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,11 +24,17 @@ import java.util.UUID;
 public class ReconciliationService {
 
     public record BankWebhookPayload(
-            String externalTxId,
-            String bankCode,
-            long amountVnd,
+            @NotBlank @Size(max = 200) @Pattern(regexp = "\\P{Cntrl}*", message = "must not contain control characters") String externalTxId,
+            @Size(max = 50) String bankCode,
+            @Positive @Max(1_000_000_000_000L) long amountVnd,
             String memo
-    ) {}
+    ) {
+        /** PostgreSQL cannot store NUL, and a transfer must not get lost over its memo. */
+        public BankWebhookPayload {
+            bankCode = bankCode == null ? null : bankCode.replace("\0", "");
+            memo = memo == null ? null : memo.replace("\0", "");
+        }
+}
 
     public record ReconciliationResult(
             boolean deduplicated,
@@ -45,6 +52,7 @@ public class ReconciliationService {
     private final InvoiceRepository invoiceRepo;
     private final UnitLeaseRepository leaseRepo;
     private final BuildingRepository buildingRepo;
+    private final LeaseLocks locks;
     private final LedgerService ledgerService;
     private final AuthService authService;
     private final EntityManager entityManager;
@@ -54,6 +62,7 @@ public class ReconciliationService {
             InvoiceRepository invoiceRepo,
             UnitLeaseRepository leaseRepo,
             BuildingRepository buildingRepo,
+            LeaseLocks locks,
             LedgerService ledgerService,
             AuthService authService,
             EntityManager entityManager
@@ -62,6 +71,7 @@ public class ReconciliationService {
         this.invoiceRepo = invoiceRepo;
         this.leaseRepo = leaseRepo;
         this.buildingRepo = buildingRepo;
+        this.locks = locks;
         this.ledgerService = ledgerService;
         this.authService = authService;
         this.entityManager = entityManager;
@@ -69,20 +79,15 @@ public class ReconciliationService {
 
     @Transactional
     public ReconciliationResult reconcileBankTransfer(BankWebhookPayload payload) {
-        if (payload.externalTxId() == null || payload.externalTxId().isBlank()) {
-            throw new IllegalArgumentException("externalTxId is required");
-        }
-        if (payload.amountVnd() <= 0) {
-            throw new IllegalArgumentException("amountVnd must be positive");
-        }
+        String externalTxId = payload.externalTxId().trim();
 
         // Serialize concurrent webhook replays sharing the same externalTxId cleanly at PostgreSQL level
         entityManager.createNativeQuery("SELECT pg_advisory_xact_lock(hashtext(:txKey))")
-                .setParameter("txKey", "tx:" + payload.externalTxId().trim())
+                .setParameter("txKey", "tx:" + externalTxId)
                 .getSingleResult();
 
         // 1. Idempotency check: return prior reconciliation result without double-posting
-        Optional<BankWebhookEvent> existing = webhookRepo.findByExternalTxId(payload.externalTxId());
+        Optional<BankWebhookEvent> existing = webhookRepo.findByExternalTxId(externalTxId);
         if (existing.isPresent()) {
             BankWebhookEvent prev = existing.get();
             long remaining = 0L;
@@ -101,7 +106,7 @@ public class ReconciliationService {
                     prev.getExtractedRefCode(),
                     prev.getMatchedInvoiceId(),
                     status,
-                    Math.max(0L, prev.getAmountVnd() - prev.getOverpaymentVnd()),
+                    prev.getMatchedInvoiceId() == null ? 0L : prev.getAmountVnd() - prev.getOverpaymentVnd(),
                     prev.getOverpaymentVnd(),
                     remaining
             );
@@ -109,28 +114,29 @@ public class ReconciliationService {
 
         // 2. Extract canonical RL... reference from messy bank transfer description
         Optional<String> extractedRef = VietQrGenerator.extractReferenceCode(payload.memo());
-        Optional<Invoice> lockedInvoice = extractedRef
-                .flatMap(invoiceRepo::findByReferenceCodeForUpdate)
-                .filter(inv -> !"VOIDED".equals(inv.getStatus()));
+        Optional<LeaseLocks.Locked> locked = extractedRef
+                .flatMap(invoiceRepo::findIdByReferenceCode)
+                .map(locks::invoice)
+                .filter(l -> !"VOIDED".equals(l.invoice().getStatus()));
 
         BankWebhookEvent event = new BankWebhookEvent();
-        event.setExternalTxId(payload.externalTxId());
+        event.setExternalTxId(externalTxId);
         event.setBankCode(payload.bankCode() != null && !payload.bankCode().isBlank() ? payload.bankCode() : "MB");
         event.setAmountVnd(payload.amountVnd());
         event.setRawMemo(payload.memo() != null ? payload.memo() : "");
         event.setExtractedRefCode(extractedRef.orElse(null));
 
-        if (lockedInvoice.isEmpty()) {
+        if (locked.isEmpty()) {
             event.setOutcome("UNMATCHED");
             event.setOverpaymentVnd(0L);
             webhookRepo.save(event);
             return new ReconciliationResult(
-                    false, "UNMATCHED", payload.externalTxId(), extractedRef.orElse(null),
+                    false, "UNMATCHED", externalTxId, extractedRef.orElse(null),
                     null, "UNMATCHED", 0L, 0L, 0L
             );
         }
 
-        return applyPaymentToLockedInvoice(event, lockedInvoice.get(), null);
+        return applyPayment(event, locked.get(), null);
     }
 
     /**
@@ -145,13 +151,13 @@ public class ReconciliationService {
             throw new IllegalStateException("Webhook event " + event.getExternalTxId() + " is already reconciled (" + event.getOutcome() + ")");
         }
 
-        Invoice invoice = invoiceRepo.findByIdForUpdate(invoiceId)
-                .orElseThrow(() -> new IllegalArgumentException("Invoice not found: " + invoiceId));
+        LeaseLocks.Locked locked = locks.invoice(invoiceId);
+        Invoice invoice = locked.invoice();
         if ("VOIDED".equals(invoice.getStatus())) {
             throw new IllegalArgumentException("Cannot match payment to a VOIDED invoice");
         }
 
-        ReconciliationResult res = applyPaymentToLockedInvoice(event, invoice, actorEmail);
+        ReconciliationResult res = applyPayment(event, locked, actorEmail);
         authService.recordAudit(
                 actorEmail,
                 "webhook.manual_matched",
@@ -166,44 +172,35 @@ public class ReconciliationService {
         return webhookRepo.findByOutcomeOrderByReceivedAtDesc("UNMATCHED");
     }
 
-    private ReconciliationResult applyPaymentToLockedInvoice(
-            BankWebhookEvent event,
-            Invoice invoice,
-            String manualActorEmail
-    ) {
+    private ReconciliationResult applyPayment(BankWebhookEvent event, LeaseLocks.Locked locked, String manualActorEmail) {
+        Invoice invoice = locked.invoice();
+        UnitLease lease = locked.lease();
         long currentDue = invoice.getAmountDueVnd();
         long appliedToInvoice = Math.min(currentDue, event.getAmountVnd());
         long overpayment = Math.max(0L, event.getAmountVnd() - appliedToInvoice);
 
-        invoice.setPaidAmountVnd(invoice.getPaidAmountVnd() + appliedToInvoice);
+        if (appliedToInvoice > 0L) {
+            invoice.addPayment(appliedToInvoice);
+            buildingRepo.findById(invoice.getBuildingId()).ifPresent(invoice::refreshQr);
+        }
         long newRemaining = invoice.getAmountDueVnd();
 
         String outcome;
         if (newRemaining == 0L) {
-            invoice.setStatus("PAID");
-            invoice.setPaidAt(Instant.now());
             if (manualActorEmail != null) {
                 outcome = "MANUALLY_RECONCILED";
             } else {
                 outcome = overpayment > 0 ? "RECONCILED_OVERPAID" : "RECONCILED_FULL";
             }
         } else {
-            invoice.setStatus("PARTIALLY_PAID");
             outcome = manualActorEmail != null ? "MANUALLY_RECONCILED" : "RECONCILED_PARTIAL";
-            buildingRepo.findById(invoice.getBuildingId()).ifPresent(b ->
-                    invoice.setVietqrPayload(VietQrGenerator.buildDynamicPayload(
-                            b.getBankBin(), b.getBankAccountNo(), newRemaining, invoice.getReferenceCode()
-                    ))
-            );
         }
         invoiceRepo.save(invoice);
 
-        // Lock lease before crediting overpayment surplus to Account 2100 Liability
+        // Also for a settled lease: the money belongs to the tenant and stays visible as credit
         if (overpayment > 0L) {
-            leaseRepo.findByIdForUpdate(invoice.getLeaseId()).ifPresent(lease -> {
-                lease.setCreditBalanceVnd(lease.getCreditBalanceVnd() + overpayment);
-                leaseRepo.save(lease);
-            });
+            lease.setCreditBalanceVnd(lease.getCreditBalanceVnd() + overpayment);
+            leaseRepo.save(lease);
         }
 
         // Post balanced Double-Entry Accounting Journal Entry
