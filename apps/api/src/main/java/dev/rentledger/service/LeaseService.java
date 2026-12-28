@@ -1,5 +1,7 @@
 package dev.rentledger.service;
 
+import dev.rentledger.domain.VietQrGenerator;
+import dev.rentledger.entity.Building;
 import dev.rentledger.entity.Invoice;
 import dev.rentledger.entity.JournalEntry;
 import dev.rentledger.entity.UnitLease;
@@ -7,10 +9,13 @@ import dev.rentledger.repo.BuildingRepository;
 import dev.rentledger.repo.InvoiceRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
 import dev.rentledger.security.AuthService;
+import jakarta.validation.constraints.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 
@@ -21,15 +26,15 @@ import java.util.UUID;
 public class LeaseService {
 
     public record CreateLeaseRequest(
-            UUID buildingId,
-            String unitCode,
-            String tenantName,
-            String tenantPhone,
-            int occupants,
-            long monthlyRentVnd,
-            long securityDepositVnd,
-            int initialElecMeter,
-            int initialWaterMeter
+            @NotNull UUID buildingId,
+            @NotBlank @Size(max = 20) String unitCode,
+            @NotBlank @Size(max = 120) String tenantName,
+            @Size(max = 30) String tenantPhone,
+            @Min(1) @Max(50) int occupants,
+            @Positive @Max(1_000_000_000L) long monthlyRentVnd,
+            @PositiveOrZero @Max(100_000_000_000L) long securityDepositVnd,
+            @PositiveOrZero @Max(99_999_999) int initialElecMeter,
+            @PositiveOrZero @Max(99_999_999) int initialWaterMeter
     ) {}
 
     public record DepositSettlementResult(
@@ -46,6 +51,7 @@ public class LeaseService {
     private final BuildingRepository buildingRepo;
     private final UnitLeaseRepository leaseRepo;
     private final InvoiceRepository invoiceRepo;
+    private final LeaseLocks locks;
     private final LedgerService ledgerService;
     private final AuthService authService;
 
@@ -53,38 +59,38 @@ public class LeaseService {
             BuildingRepository buildingRepo,
             UnitLeaseRepository leaseRepo,
             InvoiceRepository invoiceRepo,
+            LeaseLocks locks,
             LedgerService ledgerService,
             AuthService authService
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseRepo = leaseRepo;
         this.invoiceRepo = invoiceRepo;
+        this.locks = locks;
         this.ledgerService = ledgerService;
         this.authService = authService;
     }
 
     @Transactional
     public UnitLease createLease(CreateLeaseRequest req, String actorEmail) {
-        if (req.buildingId() == null || buildingRepo.findById(req.buildingId()).isEmpty()) {
+        if (!buildingRepo.existsById(req.buildingId())) {
             throw new IllegalArgumentException("Building not found");
         }
-        if (req.unitCode() == null || req.unitCode().isBlank() || req.tenantName() == null || req.tenantName().isBlank()) {
-            throw new IllegalArgumentException("unitCode and tenantName are required");
-        }
-        if (req.monthlyRentVnd() <= 0) {
-            throw new IllegalArgumentException("monthlyRentVnd must be positive");
+        String unitCode = req.unitCode().trim().toUpperCase();
+        if (leaseRepo.findByBuildingIdAndUnitCodeAndActiveTrue(req.buildingId(), unitCode).isPresent()) {
+            throw new IllegalStateException(unitCode + " has an active lease. Settle it first");
         }
 
         UnitLease lease = new UnitLease();
         lease.setBuildingId(req.buildingId());
-        lease.setUnitCode(req.unitCode().trim().toUpperCase());
+        lease.setUnitCode(unitCode);
         lease.setTenantName(req.tenantName().trim());
         lease.setTenantPhone(req.tenantPhone() != null ? req.tenantPhone().trim() : "");
-        lease.setOccupants(Math.max(1, req.occupants()));
+        lease.setOccupants(req.occupants());
         lease.setMonthlyRentVnd(req.monthlyRentVnd());
-        lease.setSecurityDepositVnd(Math.max(0L, req.securityDepositVnd()));
-        lease.setLastElecMeter(Math.max(0, req.initialElecMeter()));
-        lease.setLastWaterMeter(Math.max(0, req.initialWaterMeter()));
+        lease.setSecurityDepositVnd(req.securityDepositVnd());
+        lease.setLastElecMeter(req.initialElecMeter());
+        lease.setLastWaterMeter(req.initialWaterMeter());
         lease.setActive(true);
         lease.setStatus("ACTIVE");
         UnitLease saved = leaseRepo.save(lease);
@@ -114,19 +120,17 @@ public class LeaseService {
      */
     @Transactional
     public DepositSettlementResult settleDeposit(UUID leaseId, long damageFeeVnd, String note, String actorEmail) {
-        UnitLease lease = leaseRepo.findByIdForUpdate(leaseId)
-                .orElseThrow(() -> new IllegalArgumentException("Lease not found"));
+        UnitLease lease = locks.lease(leaseId);
         if (!lease.isActive() || "SETTLED".equals(lease.getStatus())) {
             throw new IllegalStateException("Lease " + lease.getUnitCode() + " is already settled");
         }
-        long safeDamage = Math.max(0L, damageFeeVnd);
+        Building building = buildingRepo.findById(lease.getBuildingId()).orElseThrow();
+        long safeDamage = damageFeeVnd;
         long deposit = lease.getSecurityDepositVnd();
         long credit = lease.getCreditBalanceVnd();
         long pool = deposit + credit;
 
-        List<Invoice> openInvoices = invoiceRepo.findByLeaseIdAndStatusIn(
-                lease.getId(), List.of("UNPAID", "PARTIALLY_PAID")
-        );
+        List<Invoice> openInvoices = locks.openInvoices(lease);
         long totalOpenAr = openInvoices.stream().mapToLong(Invoice::getAmountDueVnd).sum();
 
         long appliedToDamage = Math.min(pool, safeDamage);
@@ -142,20 +146,21 @@ public class LeaseService {
             if (arBudget <= 0) break;
             long due = inv.getAmountDueVnd();
             long pay = Math.min(due, arBudget);
-            inv.setPaidAmountVnd(inv.getPaidAmountVnd() + pay);
-            if (inv.getAmountDueVnd() == 0L) {
-                inv.setStatus("PAID");
-                inv.setPaidAt(Instant.now());
-            } else {
-                inv.setStatus("PARTIALLY_PAID");
-            }
+            inv.addPayment(pay);
+            inv.refreshQr(building);
             invoiceRepo.save(inv);
             arBudget -= pay;
         }
 
+        // Damage that the deposit does not cover is a receivable like any other: with an invoice and a code to pay it
+        Invoice shortfall = unpaidDamageShortfall > 0
+                ? invoiceRepo.save(damageInvoice(lease, building, unpaidDamageShortfall))
+                : null;
+
         if (pool > 0 || safeDamage > 0) {
             JournalEntry je = new JournalEntry();
             je.setBuildingId(lease.getBuildingId());
+            je.setInvoiceId(shortfall != null ? shortfall.getId() : null);
             je.setEventType("DEPOSIT_SETTLEMENT");
             je.setExternalRef("SETTLE-" + lease.getUnitCode());
             je.setDescription("Move-out deposit settlement for " + lease.getUnitCode()
@@ -201,5 +206,25 @@ public class LeaseService {
                 cashRefund,
                 unpaidDamageShortfall + remainingArShortfall
         );
+    }
+
+    private static Invoice damageInvoice(UnitLease lease, Building building, long amountVnd) {
+        YearMonth month = YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        Invoice inv = new Invoice();
+        inv.setKind("SETTLEMENT");
+        inv.setBuildingId(lease.getBuildingId());
+        inv.setLeaseId(lease.getId());
+        inv.setUnitCode(lease.getUnitCode());
+        inv.setTenantName(lease.getTenantName());
+        inv.setBillingPeriod(month.toString());
+        inv.setReferenceCode(VietQrGenerator.newReferenceCode(month.toString(), lease.getUnitCode()));
+        inv.setDaysOccupied(0);
+        inv.setDaysInMonth(month.lengthOfMonth());
+        inv.setPrevElecMeter(lease.getLastElecMeter());
+        inv.setPrevWaterMeter(lease.getLastWaterMeter());
+        inv.setLateFeeVnd(amountVnd);
+        inv.setTotalAmountVnd(amountVnd);
+        inv.refreshQr(building);
+        return inv;
     }
 }

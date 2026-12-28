@@ -8,21 +8,29 @@ spring:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5436/rentledger}
     username: ${SPRING_DATASOURCE_USERNAME:rentledger}
     password: ${SPRING_DATASOURCE_PASSWORD:rentledger_dev}
+  flyway:
+    # Databases of releases before the first migration have the tables of V1, but no history.
+    baseline-on-migrate: true
+    baseline-version: 1
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     open-in-view: false
-    properties:
-      hibernate:
-        dialect: org.hibernate.dialect.PostgreSQLDialect
 
 springdoc:
   swagger-ui:
     path: /docs
+    enabled: ${rentledger.demo}
   api-docs:
     path: /openapi.json
+    enabled: ${rentledger.demo}
 
 rentledger:
-  webhook-secret: ${RENTLEDGER_WEBHOOK_SECRET:rentledger-dev-webhook-secret}
-  jwt-secret: ${RENTLEDGER_JWT_SECRET:rentledger-dev-jwt-secret-change-me}
-  auto-seed: ${RENTLEDGER_AUTO_SEED:true}
+  # Both are required, see RentLedgerProperties.
+  webhook-secret: ${RENTLEDGER_WEBHOOK_SECRET:}
+  jwt-secret: ${RENTLEDGER_JWT_SECRET:}
+  # Demo accounts with public passwords, sample data and simulated bank transfers.
+  demo: ${RENTLEDGER_DEMO:false}
+  # The first landlord. Only used while there is no account with this email.
+  admin-email: ${RENTLEDGER_ADMIN_EMAIL:}
+  admin-password: ${RENTLEDGER_ADMIN_PASSWORD:}

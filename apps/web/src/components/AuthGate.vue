@@ -3,13 +3,14 @@ import { ref } from 'vue';
 import { KeyRound, Landmark, ShieldCheck, UserPlus } from 'lucide-vue-next';
 import { api, tokenStore, type AuthUser } from '../api';
 
+defineProps<{ demo: boolean }>();
 const emit = defineEmits<{ authenticated: [user: AuthUser] }>();
 
 const mode = ref<'login' | 'register'>('login');
 const name = ref('');
-const email = ref('landlord@rentledger.dev');
-const password = ref('rentledger123');
-const unitCode = ref('P302');
+const email = ref('');
+const password = ref('');
+const inviteCode = ref('');
 const busy = ref(false);
 const error = ref('');
 
@@ -58,7 +59,7 @@ async function handleSubmit() {
     const res =
       mode.value === 'login'
         ? await api.login(email.value, password.value)
-        : await api.register(name.value, email.value, password.value, unitCode.value);
+        : await api.register(name.value, email.value, password.value, inviteCode.value);
     tokenStore.set(res.accessToken, res.refreshToken);
     emit('authenticated', res.user);
   } catch (err) {
@@ -83,7 +84,7 @@ async function handleSubmit() {
               <div class="flex items-center gap-2">
                 <span class="text-lg font-bold text-white">RentLedger</span>
                 <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                  v2.0
+                  v2.1
                 </span>
               </div>
               <p class="text-[11px] text-slate-400">
@@ -97,7 +98,7 @@ async function handleSubmit() {
           </p>
         </div>
 
-        <div class="space-y-2.5">
+        <div v-if="demo" class="space-y-2.5">
           <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             <ShieldCheck class="h-3.5 w-3.5 text-emerald-400" />
             1-Click Demo RBAC Sign-In
@@ -139,7 +140,7 @@ async function handleSubmit() {
             :class="mode === 'register' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'"
             @click="mode = 'register'"
           >
-            <UserPlus class="h-3.5 w-3.5" /> Register Tenant
+            <UserPlus class="h-3.5 w-3.5" /> Register with a code
           </button>
         </div>
 
@@ -177,15 +178,20 @@ async function handleSubmit() {
               v-model="password"
               type="password"
               required
+              :minlength="mode === 'register' ? 8 : undefined"
+              :autocomplete="mode === 'register' ? 'new-password' : 'current-password'"
               class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
             />
           </div>
           <div v-if="mode === 'register'">
-            <label class="block text-[11px] text-slate-400 mb-1">Assigned Unit Code</label>
+            <label for="invite-code" class="block text-[11px] text-slate-400 mb-1">Invitation code from your landlord</label>
             <input
-              v-model="unitCode"
+              id="invite-code"
+              v-model="inviteCode"
               type="text"
-              placeholder="P302"
+              required
+              autocomplete="off"
+              placeholder="XXXX-XXXX-XXXX-XXXX"
               class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
             />
           </div>
@@ -194,7 +200,7 @@ async function handleSubmit() {
             :disabled="busy"
             class="w-full rounded-lg bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
-            {{ mode === 'login' ? 'Sign In to RentLedger' : 'Create Tenant Account' }}
+            {{ mode === 'login' ? 'Sign In to RentLedger' : 'Create Account' }}
           </button>
         </form>
       </div>

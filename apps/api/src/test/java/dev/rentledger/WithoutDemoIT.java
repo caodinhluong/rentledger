@@ -1,0 +1,57 @@
+package dev.rentledger;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import dev.rentledger.security.AuthCrypto;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** On a database that may have been a demo before. */
+@TestPropertySource(properties = {
+        "rentledger.demo=false",
+        "rentledger.admin-email= Owner@Example.test ",
+        "rentledger.admin-password=a password for this test"
+})
+class WithoutDemoIT extends ApiTestSupport {
+
+    private Reply signIn(String email, String password) {
+        return post("/v1/auth/login", null, Map.of("email", email, "password", password));
+    }
+
+    @Test
+    void demoAccountsDocumentationAndSimulatedMoneyAreGone() {
+        assertThat(get("/health", null).body().get("demo").asBoolean()).isFalse();
+        jdbc.update("INSERT INTO app_users (id, created_at, email, name, role, password_hash) VALUES (gen_random_uuid(), now(), ?, 'Demo', 'LANDLORD', ?) ON CONFLICT DO NOTHING",
+                "landlord@rentledger.dev", AuthCrypto.hashPassword("rentledger123"));
+        assertThat(signIn("landlord@rentledger.dev", "rentledger123").status()).isEqualTo(401);
+        String owner = signIn("owner@example.test", "a password for this test").body().get("accessToken").asText();
+        assertThat(post("/v1/webhooks/simulate", owner, Map.of("externalTxId", "x", "amountVnd", 1000)).status()).isEqualTo(404);
+        assertThat(get("/openapi.json", null).status()).isEqualTo(404);
+    }
+
+    @Test
+    void theFirstLandlordSetsUpABuilding() {
+        String owner = signIn("owner@example.test", "a password for this test").body().get("accessToken").asText();
+        Map<String, Object> building = new HashMap<>(Map.of(
+                "name", unique("House "), "address", "1 Street", "bankBin", "970436", "bankName", "VCB",
+                "bankAccountNo", "0011223344", "bankAccountName", "OWNER", "waterPriceVnd", 20_000, "serviceFeePerPersonVnd", 0));
+        Reply created = post("/v1/buildings", owner, building);
+        assertThat(created.status()).isEqualTo(201);
+        String id = created.body().get("building").get("id").asText();
+        JsonNode overview = get("/v1/buildings/" + id + "/overview", owner).body();
+        assertThat(overview.get("leases")).isEmpty();
+        assertThat(overview.get("integrity").get("ok").asBoolean()).isTrue();
+
+        for (Map.Entry<String, Object> wrong : Map.<String, Object>of("bankBin", "97043", "bankAccountNo", "12 34", "name", " ").entrySet()) {
+            Map<String, Object> bad = new HashMap<>(building);
+            bad.put(wrong.getKey(), wrong.getValue());
+            Reply refused = post("/v1/buildings", owner, bad);
+            assertThat(refused.status()).as(wrong.getKey()).isEqualTo(400);
+            assertThat(refused.body().get("error").asText()).startsWith(wrong.getKey());
+        }
+    }
+}

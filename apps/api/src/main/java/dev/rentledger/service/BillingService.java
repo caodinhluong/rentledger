@@ -11,11 +11,15 @@ import dev.rentledger.repo.BuildingRepository;
 import dev.rentledger.repo.InvoiceRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
 import dev.rentledger.security.AuthService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
@@ -25,6 +29,7 @@ public class BillingService {
     private final BuildingRepository buildingRepo;
     private final UnitLeaseRepository leaseRepo;
     private final InvoiceRepository invoiceRepo;
+    private final LeaseLocks locks;
     private final LedgerService ledgerService;
     private final AuthService authService;
     private final ObjectMapper objectMapper;
@@ -33,6 +38,7 @@ public class BillingService {
             BuildingRepository buildingRepo,
             UnitLeaseRepository leaseRepo,
             InvoiceRepository invoiceRepo,
+            LeaseLocks locks,
             LedgerService ledgerService,
             AuthService authService,
             ObjectMapper objectMapper
@@ -40,62 +46,54 @@ public class BillingService {
         this.buildingRepo = buildingRepo;
         this.leaseRepo = leaseRepo;
         this.invoiceRepo = invoiceRepo;
+        this.locks = locks;
         this.ledgerService = ledgerService;
         this.authService = authService;
         this.objectMapper = objectMapper;
     }
 
+    public static final String PERIOD = "20\\d{2}-(0[1-9]|1[0-2])";
+    public static final String PERIOD_MESSAGE = "must be a month like 2026-12";
+    private static final int MAX_METER = 99_999_999;
+
+    /**
+     * Without daysOccupied the whole month is billed. daysInMonth comes from the calendar;
+     * earlier clients send it, so a wrong one is refused instead of being ignored.
+     */
     public record IssueInvoiceRequest(
-            UUID leaseId,
-            String billingPeriod, // e.g. 2026-12
-            int daysOccupied,
-            int daysInMonth,
-            int newElecMeter,
-            int newWaterMeter,
+            @NotNull UUID leaseId,
+            @NotNull @Pattern(regexp = PERIOD, message = PERIOD_MESSAGE) String billingPeriod,
+            @Min(1) @Max(31) Integer daysOccupied,
+            Integer daysInMonth,
+            @NotNull @PositiveOrZero @Max(MAX_METER) Integer newElecMeter,
+            @NotNull @PositiveOrZero @Max(MAX_METER) Integer newWaterMeter,
             Boolean autoApplyCredit
-    ) {
-        public IssueInvoiceRequest(
-                UUID leaseId,
-                String billingPeriod,
-                int daysOccupied,
-                int daysInMonth,
-                int newElecMeter,
-                int newWaterMeter
-        ) {
-            this(leaseId, billingPeriod, daysOccupied, daysInMonth, newElecMeter, newWaterMeter, true);
-        }
-    }
+    ) {}
 
     public record BatchBillEntry(
-            UUID leaseId,
-            int daysOccupied,
-            int newElecMeter,
-            int newWaterMeter
+            @NotNull UUID leaseId,
+            @Min(1) @Max(31) Integer daysOccupied,
+            @NotNull @PositiveOrZero @Max(MAX_METER) Integer newElecMeter,
+            @NotNull @PositiveOrZero @Max(MAX_METER) Integer newWaterMeter
     ) {}
 
     public record BatchBillRequest(
-            String billingPeriod,
-            int daysInMonth,
+            @NotNull @Pattern(regexp = PERIOD, message = PERIOD_MESSAGE) String billingPeriod,
+            Integer daysInMonth,
             Boolean autoApplyCredit,
-            List<BatchBillEntry> entries
+            @NotEmpty @Size(max = 500) List<@NotNull @Valid BatchBillEntry> entries
     ) {}
 
     @Transactional
-    public Invoice issueMonthlyInvoice(IssueInvoiceRequest req) {
-        return issueMonthlyInvoice(req, "system");
-    }
-
-    @Transactional
     public Invoice issueMonthlyInvoice(IssueInvoiceRequest req, String actorEmail) {
-        UnitLease lease = leaseRepo.findByIdForUpdate(req.leaseId())
-                .orElseThrow(() -> new IllegalArgumentException("Lease not found: " + req.leaseId()));
+        UnitLease lease = locks.lease(req.leaseId());
         if (!lease.isActive()) {
             throw new IllegalArgumentException("Cannot bill an inactive/settled lease (" + lease.getUnitCode() + ")");
         }
         Building building = buildingRepo.findById(lease.getBuildingId())
                 .orElseThrow(() -> new IllegalArgumentException("Building not found"));
 
-        if (invoiceRepo.existsByLeaseIdAndBillingPeriodAndStatusNot(lease.getId(), req.billingPeriod(), "VOIDED")) {
+        if (invoiceRepo.existsByLeaseIdAndBillingPeriodAndKindAndStatusNot(lease.getId(), req.billingPeriod(), "MONTHLY", "VOIDED")) {
             throw new IllegalStateException("Invoice already exists for " + lease.getUnitCode() + " in period " + req.billingPeriod());
         }
 
@@ -110,8 +108,11 @@ public class BillingService {
         int prevWater = lease.getLastWaterMeter();
         int elecKwh = req.newElecMeter() - prevElec;
         int waterM3 = req.newWaterMeter() - prevWater;
-        int daysInMonth = req.daysInMonth() > 0 ? req.daysInMonth() : 30;
-        int daysOccupied = req.daysOccupied() > 0 ? req.daysOccupied() : daysInMonth;
+        int daysInMonth = YearMonth.parse(req.billingPeriod()).lengthOfMonth();
+        int daysOccupied = req.daysOccupied() != null ? req.daysOccupied() : daysInMonth;
+        if (daysOccupied > daysInMonth || (req.daysInMonth() != null && req.daysInMonth() != daysInMonth)) {
+            throw new IllegalArgumentException(req.billingPeriod() + " has " + daysInMonth + " days");
+        }
 
         BillingEngine.InvoiceCalculation calc = BillingEngine.calculateMonthlyBill(
                 lease.getMonthlyRentVnd(),
@@ -126,17 +127,7 @@ public class BillingService {
                 building.getServiceFeePerPersonVnd()
         );
 
-        String periodCompact = req.billingPeriod().replace("-", "");
-        String cleanUnit = lease.getUnitCode().replaceAll("[^A-Za-z0-9]", "").toUpperCase();
-        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 4).toUpperCase();
-        String refCode = "RL" + periodCompact + cleanUnit + suffix;
-
-        String qrPayload = VietQrGenerator.buildDynamicPayload(
-                building.getBankBin(),
-                building.getBankAccountNo(),
-                calc.totalVnd(),
-                refCode
-        );
+        String refCode = VietQrGenerator.newReferenceCode(req.billingPeriod(), lease.getUnitCode());
 
         Invoice inv = new Invoice();
         inv.setBuildingId(building.getId());
@@ -163,7 +154,7 @@ public class BillingService {
         inv.setTotalAmountVnd(calc.totalVnd());
         inv.setPaidAmountVnd(0L);
         inv.setStatus("UNPAID");
-        inv.setVietqrPayload(qrPayload);
+        inv.refreshQr(building);
 
         Invoice saved = invoiceRepo.save(inv);
 
@@ -204,17 +195,16 @@ public class BillingService {
 
     @Transactional
     public List<Invoice> batchIssueInvoices(UUID buildingId, BatchBillRequest req, String actorEmail) {
-        if (req.entries() == null || req.entries().isEmpty()) {
-            throw new IllegalArgumentException("At least one lease meter entry is required");
-        }
+        // Always in the same order, so that two batches do not wait for each other.
+        List<BatchBillEntry> entries = req.entries().stream().sorted(Comparator.comparing(BatchBillEntry::leaseId)).toList();
         List<Invoice> issued = new ArrayList<>();
-        for (BatchBillEntry entry : req.entries()) {
+        for (BatchBillEntry entry : entries) {
             Invoice inv = issueMonthlyInvoice(
                     new IssueInvoiceRequest(
                             entry.leaseId(),
                             req.billingPeriod(),
-                            entry.daysOccupied() > 0 ? entry.daysOccupied() : (req.daysInMonth() > 0 ? req.daysInMonth() : 30),
-                            req.daysInMonth() > 0 ? req.daysInMonth() : 30,
+                            entry.daysOccupied(),
+                            req.daysInMonth(),
                             entry.newElecMeter(),
                             entry.newWaterMeter(),
                             req.autoApplyCredit()
@@ -234,13 +224,12 @@ public class BillingService {
      */
     @Transactional
     public Invoice applyTenantCredit(UUID invoiceId, String actorEmail) {
-        Invoice inv = invoiceRepo.findByIdForUpdate(invoiceId)
-                .orElseThrow(() -> new IllegalArgumentException("Invoice not found"));
-        if ("PAID".equals(inv.getStatus()) || "VOIDED".equals(inv.getStatus())) {
+        LeaseLocks.Locked locked = locks.invoice(invoiceId);
+        Invoice inv = locked.invoice();
+        UnitLease lease = locked.lease();
+        if (!inv.isOpen()) {
             throw new IllegalStateException("Invoice " + inv.getReferenceCode() + " cannot accept credit (" + inv.getStatus() + ")");
         }
-        UnitLease lease = leaseRepo.findByIdForUpdate(inv.getLeaseId())
-                .orElseThrow(() -> new IllegalArgumentException("Lease not found"));
         if (lease.getCreditBalanceVnd() <= 0L) {
             throw new IllegalStateException("Tenant " + lease.getUnitCode() + " has no available Account 2100 credit balance");
         }
@@ -262,17 +251,8 @@ public class BillingService {
         leaseRepo.save(lease);
 
         inv.setCreditAppliedVnd(inv.getCreditAppliedVnd() + apply);
-        inv.setPaidAmountVnd(inv.getPaidAmountVnd() + apply);
-        long newRemaining = inv.getAmountDueVnd();
-        if (newRemaining == 0L) {
-            inv.setStatus("PAID");
-            inv.setPaidAt(Instant.now());
-        } else {
-            inv.setStatus("PARTIALLY_PAID");
-            inv.setVietqrPayload(VietQrGenerator.buildDynamicPayload(
-                    building.getBankBin(), building.getBankAccountNo(), newRemaining, inv.getReferenceCode()
-            ));
-        }
+        inv.addPayment(apply);
+        inv.refreshQr(building);
         Invoice saved = invoiceRepo.save(inv);
 
         // Balanced Double-Entry Offset: DEBIT 2100 Tenant Credit Liability / CREDIT 1200 Accounts Receivable
@@ -294,27 +274,24 @@ public class BillingService {
      * and regenerates the dynamic VietQR with the updated balance due.
      */
     @Transactional
-    public Invoice applyLateFee(UUID invoiceId, int daysOverdue, Long customFeeVnd, String actorEmail) {
-        Invoice inv = invoiceRepo.findByIdForUpdate(invoiceId)
-                .orElseThrow(() -> new IllegalArgumentException("Invoice not found"));
-        if ("PAID".equals(inv.getStatus()) || "VOIDED".equals(inv.getStatus())) {
+    public Invoice applyLateFee(UUID invoiceId, Integer daysOverdue, Long customFeeVnd, String actorEmail) {
+        if (daysOverdue == null && customFeeVnd == null) {
+            throw new IllegalArgumentException("daysOverdue or customFeeVnd is required");
+        }
+        Invoice inv = locks.invoice(invoiceId).invoice();
+        if (!inv.isOpen()) {
             throw new IllegalStateException("Cannot apply late fee to a " + inv.getStatus() + " invoice");
         }
-        long fee = (customFeeVnd != null && customFeeVnd > 0)
+        long fee = customFeeVnd != null
                 ? customFeeVnd
-                : BillingEngine.computeLateFeeVnd(inv.getAmountDueVnd(), Math.max(1, daysOverdue));
-        if (fee <= 0) {
-            throw new IllegalArgumentException("Computed late fee must be positive");
-        }
+                : BillingEngine.computeLateFeeVnd(inv.getAmountDueVnd(), daysOverdue);
 
         inv.setLateFeeVnd(inv.getLateFeeVnd() + fee);
         inv.setTotalAmountVnd(inv.getTotalAmountVnd() + fee);
 
         Building building = buildingRepo.findById(inv.getBuildingId())
                 .orElseThrow(() -> new IllegalArgumentException("Building not found"));
-        inv.setVietqrPayload(VietQrGenerator.buildDynamicPayload(
-                building.getBankBin(), building.getBankAccountNo(), inv.getAmountDueVnd(), inv.getReferenceCode()
-        ));
+        inv.refreshQr(building);
         Invoice saved = invoiceRepo.save(inv);
 
         JournalEntry je = new JournalEntry();
@@ -338,8 +315,9 @@ public class BillingService {
      */
     @Transactional
     public Invoice voidInvoice(UUID invoiceId, String reason, String actorEmail) {
-        Invoice inv = invoiceRepo.findByIdForUpdate(invoiceId)
-                .orElseThrow(() -> new IllegalArgumentException("Invoice not found"));
+        LeaseLocks.Locked locked = locks.invoice(invoiceId);
+        Invoice inv = locked.invoice();
+        UnitLease lease = locked.lease();
         if (!"UNPAID".equals(inv.getStatus()) || inv.getPaidAmountVnd() > 0L) {
             throw new IllegalStateException("Only UNPAID invoices with zero payments can be voided");
         }
@@ -350,14 +328,12 @@ public class BillingService {
         Invoice saved = invoiceRepo.save(inv);
 
         // Roll back lease meters if this voided invoice was the latest reading
-        leaseRepo.findByIdForUpdate(inv.getLeaseId()).ifPresent(lease -> {
-            if (lease.getLastElecMeter() == inv.getPrevElecMeter() + inv.getElecKwh()
-                    && lease.getLastWaterMeter() == inv.getPrevWaterMeter() + inv.getWaterM3()) {
-                lease.setLastElecMeter(inv.getPrevElecMeter());
-                lease.setLastWaterMeter(inv.getPrevWaterMeter());
-                leaseRepo.save(lease);
-            }
-        });
+        if (lease.getLastElecMeter() == inv.getPrevElecMeter() + inv.getElecKwh()
+                && lease.getLastWaterMeter() == inv.getPrevWaterMeter() + inv.getWaterM3()) {
+            lease.setLastElecMeter(inv.getPrevElecMeter());
+            lease.setLastWaterMeter(inv.getPrevWaterMeter());
+            leaseRepo.save(lease);
+        }
 
         // Post exact offsetting Reversal Journal Entry: DR Revenue Accounts / CR Accounts Receivable (1200)
         JournalEntry je = new JournalEntry();

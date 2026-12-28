@@ -22,7 +22,7 @@
 
 **Decision:**
 - Acquire `SELECT pg_advisory_xact_lock(hashtext('tx:' || externalTxId))` at the entry of `reconcileBankTransfer()` so simultaneous identical replays serialize cleanly: transaction #1 processes and commits, while transactions #2..#20 observe the persisted `BankWebhookEvent` and return `200 OK` with `deduplicated: true`.
-- Lock both the matched `Invoice` (`findByReferenceCodeForUpdate`) and `UnitLease` (`findByIdForUpdate`) via JPA `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`) before applying partial payments and crediting overpayment surpluses to Account `2100`.
+- Lock the `UnitLease` and then the matched `Invoice` (order: ADR-08) via JPA `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`) before applying partial payments and crediting overpayment surpluses to Account `2100`.
 - Verified under Layer 4 Stress Testing: 20 simultaneous duplicate replays yield exactly `1` processed + `19` deduplicated (zero 500s), and 12 concurrent 500k partial payments onto a `4.5M` invoice split cleanly into `4.5M PAID` + `1.5M Account 2100` credit with `DR == CR`.
 
 ---
@@ -42,7 +42,7 @@
 
 **Decision:**
 - Store unparseable bank transfers as `outcome = UNMATCHED` (not posted to AR yet) and surface them in a dedicated **Reconciliation Queue**.
-- Accountants match them explicitly via `POST /v1/webhooks/{id}/manual-match`, acquiring `PESSIMISTIC_WRITE` locks on both `BankWebhookEvent` and `Invoice` (rejecting double-matching with `409 Conflict`) and posting the balanced `MANUAL_RECONCILIATION` journal entry with actor audit logging.
+- Accountants match them explicitly via `POST /v1/webhooks/{id}/manual-match`, acquiring `PESSIMISTIC_WRITE` locks on `BankWebhookEvent`, `UnitLease` and `Invoice` (rejecting double-matching with `409 Conflict`) and posting the balanced `MANUAL_RECONCILIATION` journal entry with actor audit logging.
 
 ---
 
@@ -52,7 +52,9 @@
 
 **Decision:**
 - Onboarding a lease with a deposit posts `DR 1100 Bank Cash / CR 2200 Security Deposit Liability`.
-- Move-out settlement (`POST /v1/leases/{id}/settle-deposit`) combines Account `2200` + Account `2100` into a tenant release pool, deducts damage fees (`CR 4300`) and open invoice AR (`CR 1200`), and posts the exact cash refund (`CR 1100`)—or records any remaining receivable shortfall—in a single balanced double-entry posting.
+- Move-out settlement (`POST /v1/leases/{id}/settle-deposit`) combines Account `2200` + Account `2100` into a tenant release pool, deducts damage fees (`CR 4300`) and open invoice AR (`CR 1200`), and posts the exact cash refund (`CR 1100`)—in a single balanced double-entry posting.
+- Damage that the pool does not cover becomes an invoice of kind `SETTLEMENT` with a reference code and VietQR. It used to be only a debit on `1200` that nobody could pay or see.
+- Money that arrives after the settlement stays as credit (`2100`) on the settled lease, and the web app says that it has to go back to the tenant.
 
 ---
 
@@ -71,4 +73,40 @@
 
 **Decision:**
 - Implement `PBKDF2WithHmacSHA256` password hashing (65,536 iterations, 16-byte random salt, constant-time verify) and HS256 JWT signing/verification with pure JDK 21 `javax.crypto` primitives.
-- Enforce `TENANT < ACCOUNTANT < LANDLORD` via `AuthInterceptor` + `@RequireRole`, filtering `/v1/buildings/{id}/overview` by `principal.unitCode()` and returning `403 Forbidden` on cross-unit `GET /v1/invoices/{id}` attempts.
+- Enforce `TENANT < ACCOUNTANT < LANDLORD` via `AuthInterceptor` + `@RequireRole`, filtering by the lease of the account (ADR-09) and returning `403 Forbidden` for invoices of other leases. Role and lease are read from the database on every request, not from the token.
+
+---
+
+## ADR-08: One Lock Order — Bank Event, Lease, Invoices
+
+**Context:** A settlement locked the lease and changed invoices without locking them. A payment locked the invoice and then the lease. With five payments during a settlement, 31 of 40 trials ended with a ledger that disagreed with the invoices while the trial balance still said "balanced", and others ended in deadlocks.
+
+**Decision:**
+- Everything that changes money of a lease goes through `LeaseLocks`: the bank event first, then the lease, then its invoices ordered by month and id.
+- Finding out which lease an invoice belongs to reads only that column. Loading the invoice before the lock would make JPA return the older copy after it.
+- `@Version` on both tables turns a forgotten lock into an error instead of a lost payment.
+- Payments of one lease wait for each other. That is a few milliseconds for a handful of people.
+
+---
+
+## ADR-09: Tenants Come In by Invitation and See One Lease
+
+**Context:** Registration was open and asked for the unit. Anybody could type `P101` and read name, phone number, deposit and invoices. A new tenant also saw those of the previous one.
+
+**Decision:**
+- An invitation belongs to a lease (or to the role of accountant), works once and expires after seven days. Only its SHA-256 is stored. The code has 80 random bits, so guessing is hopeless without rate limits.
+- The scope of a tenant is `app_users.lease_id`. Tenants of earlier releases start without one, because the unit they once typed proves nothing.
+- A tenant who moves redeems a second code and then sees the new lease. The old one is no longer visible to them.
+
+---
+
+## ADR-10: The Database Guards the Ledger, and the Ledger Is Compared With the Rest
+
+**Context:** Hibernate created the tables, with one foreign key and no other rule. "Immutable" was a habit. The trial balance only proves that each entry is balanced, not that the entries match the invoices.
+
+**Decision:**
+- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, and Hibernate only validates.
+- Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on entries, lines and the audit trail, entries whose debits and credits differ when the transaction ends, and lines added to an entry later. The application still connects as owner of the tables, so this stops mistakes, not somebody who has the database password.
+- Partial unique indexes allow one active lease per unit and one monthly invoice per lease and month, also when two requests arrive at once.
+- `GET /v1/buildings/{id}/ledger-integrity` compares `1200` with what invoices still ask for, `2100` with tenant credit and `2200` with deposits, in one statement. The web app shows the result next to the trial balance.
+- Settings are checked before the migration runs, so a release that refuses to start has not touched the database.

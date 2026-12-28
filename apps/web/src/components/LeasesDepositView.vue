@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { DoorOpen, PlusCircle, ShieldCheck } from 'lucide-vue-next';
+import { DoorOpen, PlusCircle, ShieldCheck, UserPlus } from 'lucide-vue-next';
 import { api, canRole, formatVnd, type InvoiceItem, type LeaseItem, type UserRole } from '../api';
 
 const props = defineProps<{
@@ -51,6 +51,26 @@ const settlementPreview = computed(() => {
     owed: Math.max(0, claims - pool),
   };
 });
+
+const invitation = ref<{ who: string; code: string; expiresAt: string } | null>(null);
+
+async function invite(lease: LeaseItem | null) {
+  busy.value = true;
+  error.value = '';
+  invitation.value = null;
+  try {
+    const res = await api.invite(lease ? 'TENANT' : 'ACCOUNTANT', lease?.id ?? null);
+    invitation.value = {
+      who: lease ? `${lease.tenantName} (${lease.unitCode})` : 'an accountant',
+      code: res.code,
+      expiresAt: new Date(res.expiresAt).toLocaleDateString(),
+    };
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'Invitation failed';
+  } finally {
+    busy.value = false;
+  }
+}
 
 async function submitNewLease() {
   if (!tenantName.value.trim()) return;
@@ -114,11 +134,35 @@ async function confirmSettlement() {
       {{ error }}
     </div>
 
+    <div
+      v-if="invitation"
+      data-testid="invitation"
+      class="rounded-xl border border-sky-500/40 bg-sky-950/30 px-4 py-3 text-xs text-sky-100"
+    >
+      Code for {{ invitation.who }}:
+      <strong data-testid="invitation-code" class="select-all font-mono text-sm text-white">{{ invitation.code }}</strong>
+      <div class="mt-1 text-sky-200/80">
+        Shown only now. It works once, until {{ invitation.expiresAt }}, for a new account or for one that already exists.
+      </div>
+    </div>
+
+    <div v-if="isLandlord" class="flex justify-end">
+      <button
+        type="button"
+        :disabled="busy"
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+        @click="invite(null)"
+      >
+        <UserPlus class="h-3.5 w-3.5" /> Invite an accountant
+      </button>
+    </div>
+
     <!-- Active & Settled Leases Grid -->
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       <div
         v-for="l in leases"
         :key="l.id"
+        data-testid="lease-card"
         class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
       >
         <div class="flex items-center justify-between">
@@ -153,6 +197,19 @@ async function confirmSettlement() {
           </div>
         </div>
 
+        <p v-if="!l.active && l.creditBalanceVnd > 0" class="text-[11px] text-amber-300">
+          Paid after the settlement. This money has to go back to the tenant.
+        </p>
+
+        <button
+          v-if="isLandlord && l.active"
+          type="button"
+          :disabled="busy"
+          class="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+          @click="invite(l)"
+        >
+          <UserPlus class="h-3.5 w-3.5" /> Invite the tenant
+        </button>
         <button
           v-if="isLandlord && l.active"
           type="button"

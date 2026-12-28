@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -89,6 +90,13 @@ public final class VietQrGenerator {
         String body = qrPayload.substring(0, qrPayload.length() - 4);
         String trailingCrc = qrPayload.substring(qrPayload.length() - 4);
         return computeCrc16CcittFalse(body).equalsIgnoreCase(trailingCrc);
+    }
+
+    /** The pattern above allows 12 characters after the month: up to 8 of the unit and 4 at random. */
+    public static String newReferenceCode(String billingPeriod, String unitCode) {
+        String unit = unitCode.replaceAll("[^A-Za-z0-9]", "").toUpperCase();
+        String random = UUID.randomUUID().toString().substring(0, 4).toUpperCase();
+        return "RL" + billingPeriod.replace("-", "") + unit.substring(Math.max(0, unit.length() - 8)) + random;
     }
 
     /**

@@ -38,7 +38,6 @@ public final class AuthCrypto {
             String email,
             String name,
             String role,
-            String unitCode,
             String kind,
             long iat,
             long exp
@@ -95,14 +94,13 @@ public final class AuthCrypto {
             String email,
             String name,
             String role,
-            String unitCode,
             String kind,
             long ttlSeconds,
             String secret
     ) {
         try {
             long now = Instant.now().getEpochSecond();
-            JwtClaims claims = new JwtClaims(sub, email, name, role, unitCode, kind, now, now + ttlSeconds);
+            JwtClaims claims = new JwtClaims(sub, email, name, role, kind, now, now + ttlSeconds);
             String headerB64 = B64_URL_ENC.encodeToString("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
             String payloadB64 = B64_URL_ENC.encodeToString(MAPPER.writeValueAsBytes(claims));
             String signingInput = headerB64 + "." + payloadB64;

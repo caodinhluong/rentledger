@@ -7,7 +7,8 @@ RUN mvn package -DskipTests -B
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
-RUN apk add --no-cache wget
-COPY --from=builder /src/target/rentledger-api-1.0.0.jar app.jar
+RUN adduser -S -D -H app
+COPY --from=builder /src/target/rentledger-api.jar app.jar
+USER app
 EXPOSE 8081
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

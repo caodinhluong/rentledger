@@ -24,7 +24,7 @@ class RentLedgerIntegrationIT {
     @Autowired
     private ObjectMapper mapper;
 
-    @Value("${rentledger.webhook-secret:rentledger-dev-webhook-secret}")
+    @Value("${rentledger.webhook-secret}")
     private String webhookSecret;
 
     private String loginToken(String email) throws Exception {
@@ -131,8 +131,6 @@ class RentLedgerIntegrationIT {
                 new HttpEntity<>(Map.of(
                         "leaseId", leaseId,
                         "billingPeriod", "2027-01",
-                        "daysOccupied", 30,
-                        "daysInMonth", 30,
                         "newElecMeter", 1200,
                         "newWaterMeter", 60,
                         "autoApplyCredit", true
@@ -153,8 +151,6 @@ class RentLedgerIntegrationIT {
                 new HttpEntity<>(Map.of(
                         "leaseId", leaseId,
                         "billingPeriod", "2027-01",
-                        "daysOccupied", 30,
-                        "daysInMonth", 30,
                         "newElecMeter", 1250,
                         "newWaterMeter", 62
                 ), authHeaders(accountantToken)),
@@ -199,8 +195,6 @@ class RentLedgerIntegrationIT {
                 new HttpEntity<>(Map.of(
                         "leaseId", leaseId,
                         "billingPeriod", "2027-02",
-                        "daysOccupied", 30,
-                        "daysInMonth", 30,
                         "newElecMeter", 1300,
                         "newWaterMeter", 65,
                         "autoApplyCredit", true
@@ -266,8 +260,6 @@ class RentLedgerIntegrationIT {
                 new HttpEntity<>(Map.of(
                         "leaseId", leaseId,
                         "billingPeriod", "2027-03",
-                        "daysOccupied", 30,
-                        "daysInMonth", 30,
                         "newElecMeter", 1350,
                         "newWaterMeter", 68,
                         "autoApplyCredit", false

@@ -24,7 +24,7 @@ class RentLedgerStressIT {
     @Autowired
     private ObjectMapper mapper;
 
-    @Value("${rentledger.webhook-secret:rentledger-dev-webhook-secret}")
+    @Value("${rentledger.webhook-secret}")
     private String webhookSecret;
 
     private String loginLandlord() throws Exception {
@@ -55,7 +55,7 @@ class RentLedgerStressIT {
                 "/v1/leases", HttpMethod.POST,
                 new HttpEntity<>(Map.of(
                         "buildingId", buildingId,
-                        "unitCode", "S101",
+                        "unitCode", "S1" + UUID.randomUUID().toString().substring(0, 5),
                         "tenantName", "Stress Replay Tenant",
                         "occupants", 1,
                         "monthlyRentVnd", 4_000_000L,
@@ -70,8 +70,6 @@ class RentLedgerStressIT {
                 new HttpEntity<>(Map.of(
                         "leaseId", leaseId,
                         "billingPeriod", "2028-01",
-                        "daysOccupied", 30,
-                        "daysInMonth", 30,
                         "newElecMeter", 0,
                         "newWaterMeter", 0
                 ), authHeaders(token)), String.class
@@ -136,7 +134,7 @@ class RentLedgerStressIT {
                 "/v1/leases", HttpMethod.POST,
                 new HttpEntity<>(Map.of(
                         "buildingId", buildingId,
-                        "unitCode", "S202",
+                        "unitCode", "S2" + UUID.randomUUID().toString().substring(0, 5),
                         "tenantName", "Stress Partial Tenant",
                         "occupants", 1,
                         "monthlyRentVnd", 4_350_000L,
@@ -151,8 +149,6 @@ class RentLedgerStressIT {
                 new HttpEntity<>(Map.of(
                         "leaseId", leaseId,
                         "billingPeriod", "2028-02",
-                        "daysOccupied", 30,
-                        "daysInMonth", 30,
                         "newElecMeter", 0,
                         "newWaterMeter", 0
                 ), authHeaders(token)), String.class

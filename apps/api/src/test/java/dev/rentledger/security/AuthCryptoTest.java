@@ -24,7 +24,6 @@ class AuthCryptoTest {
                 "landlord@rentledger.dev",
                 "Landlord",
                 "LANDLORD",
-                null,
                 "access",
                 120,
                 secret
@@ -43,7 +42,6 @@ class AuthCryptoTest {
                 "tenant@rentledger.dev",
                 "Tenant",
                 "TENANT",
-                "P302",
                 "access",
                 -5,
                 secret

@@ -18,6 +18,8 @@ export interface AuthUser {
   email: string;
   name: string;
   role: UserRole;
+  /** Without a lease a tenant sees nothing. */
+  leaseId: string | null;
   unitCode: string | null;
 }
 
@@ -85,6 +87,7 @@ export interface TierBreakdown {
 
 export interface InvoiceItem {
   id: string;
+  kind: 'MONTHLY' | 'SETTLEMENT';
   buildingId: string;
   leaseId: string;
   unitCode: string;
@@ -143,6 +146,32 @@ export interface TrialBalance {
   balanced: boolean;
 }
 
+/** What the ledger says minus what invoices and leases say. */
+export interface LedgerIntegrity {
+  receivableDiffVnd: number;
+  creditDiffVnd: number;
+  depositDiffVnd: number;
+  ok: boolean;
+}
+
+export interface Invitation {
+  code: string;
+  role: UserRole;
+  leaseId: string | null;
+  expiresAt: string;
+}
+
+export interface NewBuilding {
+  name: string;
+  address: string;
+  bankBin: string;
+  bankName: string;
+  bankAccountNo: string;
+  bankAccountName: string;
+  waterPriceVnd: number;
+  serviceFeePerPersonVnd: number;
+}
+
 export interface BankWebhookItem {
   id: string;
   externalTxId: string;
@@ -181,6 +210,7 @@ export interface BuildingOverview {
   leases: LeaseItem[];
   invoices: InvoiceItem[];
   trialBalance: TrialBalance;
+  integrity: LedgerIntegrity;
   journal: JournalEntryItem[];
   webhooks: BankWebhookItem[];
   unmatchedWebhooks: BankWebhookItem[];
@@ -208,7 +238,7 @@ export interface DepositSettlementResult {
   remainingBalanceOwedByTenantVnd: number;
 }
 
-async function req<T>(path: string, init?: RequestInit, retryRefresh = true): Promise<T> {
+async function send(path: string, init?: RequestInit, retryRefresh = true): Promise<Response> {
   const token = tokenStore.getAccess();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -230,7 +260,7 @@ async function req<T>(path: string, init?: RequestInit, retryRefresh = true): Pr
       if (ref.ok) {
         const refreshed = (await ref.json()) as AuthTokens;
         tokenStore.set(refreshed.accessToken, refreshed.refreshToken);
-        return req<T>(path, init, false);
+        return send(path, init, false);
       }
       tokenStore.clear();
     } catch {
@@ -238,32 +268,42 @@ async function req<T>(path: string, init?: RequestInit, retryRefresh = true): Pr
     }
   }
 
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `HTTP ${res.status}`);
   }
-  return data as T;
+  return res;
+}
+
+async function req<T>(path: string, init?: RequestInit, retryRefresh = true): Promise<T> {
+  return (await (await send(path, init, retryRefresh)).json()) as T;
 }
 
 export const api = {
   login: (email: string, password: string) =>
     req<AuthTokens>('/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }, false),
-  register: (name: string, email: string, password: string, unitCode: string) =>
+  register: (name: string, email: string, password: string, inviteCode: string) =>
     req<AuthTokens>(
       '/v1/auth/register',
-      { method: 'POST', body: JSON.stringify({ name, email, password, unitCode }) },
+      { method: 'POST', body: JSON.stringify({ name, email, password, inviteCode }) },
       false,
     ),
+  redeem: (inviteCode: string) =>
+    req<{ user: AuthUser }>('/v1/auth/redeem', { method: 'POST', body: JSON.stringify({ inviteCode }) }),
+  invite: (role: 'TENANT' | 'ACCOUNTANT', leaseId: string | null) =>
+    req<Invitation>('/v1/invitations', { method: 'POST', body: JSON.stringify({ role, leaseId }) }),
+  health: () => req<{ demo: boolean }>('/health'),
   me: () => req<{ user: AuthUser }>('/v1/auth/me'),
   listAuditLogs: () => req<{ logs: AuditLogItem[] }>('/v1/audit-logs'),
 
   listBuildings: () => req<{ buildings: BuildingItem[] }>('/v1/buildings'),
+  createBuilding: (payload: NewBuilding) =>
+    req<{ building: BuildingItem }>('/v1/buildings', { method: 'POST', body: JSON.stringify(payload) }),
   getOverview: (id: string) => req<BuildingOverview>(`/v1/buildings/${id}/overview`),
   issueInvoice: (payload: {
     leaseId: string;
     billingPeriod: string;
     daysOccupied: number;
-    daysInMonth: number;
     newElecMeter: number;
     newWaterMeter: number;
     autoApplyCredit: boolean;
@@ -311,11 +351,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  ledgerCsvUrl: (buildingId: string) => {
-    const tok = tokenStore.getAccess();
-    return `${API_BASE}/v1/buildings/${buildingId}/ledger.csv${tok ? `?token=${encodeURIComponent(tok)}` : ''}`;
-  },
+  ledgerCsv: async (buildingId: string) => (await send(`/v1/buildings/${buildingId}/ledger.csv`)).blob(),
 };
+
+/** `period` is a month like 2026-12. */
+export function daysInMonth(period: string): number {
+  const [year, month] = period.split('-').map(Number);
+  return year && month ? new Date(year, month, 0).getDate() : 31;
+}
 
 export function formatVnd(amount: number): string {
   return new Intl.NumberFormat('vi-VN').format(amount) + ' ₫';

@@ -15,6 +15,8 @@ import {
 export const useRentStore = defineStore('rentledger', () => {
   const user = ref<AuthUser | null>(null);
   const authChecked = ref(false);
+  /** Demo accounts and simulated transfers exist. */
+  const demo = ref(false);
   const buildings = ref<BuildingItem[]>([]);
   const activeBuildingId = ref<string>('');
   const overview = ref<BuildingOverview | null>(null);
@@ -35,6 +37,7 @@ export const useRentStore = defineStore('rentledger', () => {
   });
 
   async function checkSession() {
+    demo.value = await api.health().then((h) => h.demo, () => false);
     const tok = tokenStore.getAccess();
     if (!tok) {
       authChecked.value = true;
@@ -62,6 +65,8 @@ export const useRentStore = defineStore('rentledger', () => {
   function logout() {
     tokenStore.clear();
     user.value = null;
+    buildings.value = [];
+    activeBuildingId.value = '';
     overview.value = null;
     auditLogs.value = [];
     selectedInvoiceId.value = '';
@@ -76,8 +81,8 @@ export const useRentStore = defineStore('rentledger', () => {
     try {
       const res = await api.listBuildings();
       buildings.value = res.buildings;
-      if (res.buildings.length > 0 && !activeBuildingId.value) {
-        activeBuildingId.value = res.buildings[0]!.id;
+      if (!res.buildings.some((b) => b.id === activeBuildingId.value)) {
+        activeBuildingId.value = res.buildings[0]?.id ?? '';
       }
       if (activeBuildingId.value) {
         await refreshOverview();
@@ -153,6 +158,7 @@ export const useRentStore = defineStore('rentledger', () => {
   return {
     user,
     authChecked,
+    demo,
     buildings,
     activeBuildingId,
     overview,
