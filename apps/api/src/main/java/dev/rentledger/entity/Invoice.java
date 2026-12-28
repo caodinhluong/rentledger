@@ -1,14 +1,20 @@
 package dev.rentledger.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import dev.rentledger.domain.BillingEngine;
 import dev.rentledger.domain.VietQrGenerator;
 import jakarta.persistence.*;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 @Entity
 @Table(name = "invoices")
 public class Invoice {
+    public static final ZoneId HOUSE_TIME = ZoneId.of("Asia/Ho_Chi_Minh");
+
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
@@ -93,6 +99,10 @@ public class Invoice {
     @Column(name = "issued_at", nullable = false)
     private Instant issuedAt = Instant.now();
 
+    /** The last day to pay without a late fee. */
+    @Column(name = "due_date", nullable = false)
+    private LocalDate dueDate;
+
     @Column(name = "paid_at")
     private Instant paidAt;
 
@@ -110,6 +120,24 @@ public class Invoice {
     @JsonIgnore
     public boolean isOpen() {
         return "UNPAID".equals(status) || "PARTIALLY_PAID".equals(status);
+    }
+
+    public int getDaysOverdue() {
+        return isOpen() ? (int) Math.max(0L, ChronoUnit.DAYS.between(dueDate, LocalDate.now(HOUSE_TIME))) : 0;
+    }
+
+    /** What the rule adds today to the late fees so far. */
+    public long getLateFeeChargeableVnd() {
+        return lateFeeUpTo(getDaysOverdue());
+    }
+
+    /**
+     * There is no fee on a fee: payments count towards the bill first, and only the rest of it counts here.
+     * On a SETTLEMENT that rest is zero, because damage is booked like a fee.
+     */
+    public long lateFeeUpTo(int daysOverdue) {
+        long billStillDue = Math.max(0L, totalAmountVnd - lateFeeVnd - paidAmountVnd);
+        return Math.max(0L, BillingEngine.computeLateFeeVnd(billStillDue, daysOverdue) - lateFeeVnd);
     }
 
     /** Money, credit or deposit. The caller books it and holds the locks. */
@@ -185,6 +213,8 @@ public class Invoice {
     public void setVietqrPayload(String vietqrPayload) { this.vietqrPayload = vietqrPayload; }
     public Instant getIssuedAt() { return issuedAt; }
     public void setIssuedAt(Instant issuedAt) { this.issuedAt = issuedAt; }
+    public LocalDate getDueDate() { return dueDate; }
+    public void setDueDate(LocalDate dueDate) { this.dueDate = dueDate; }
     public Instant getPaidAt() { return paidAt; }
     public void setPaidAt(Instant paidAt) { this.paidAt = paidAt; }
     public Instant getVoidedAt() { return voidedAt; }

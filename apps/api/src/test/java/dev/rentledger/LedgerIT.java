@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.*;
+import java.util.concurrent.Callable;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -18,24 +18,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class LedgerIT extends ApiTestSupport {
 
     @Autowired TransactionTemplate tx;
-
-    private List<Integer> together(List<Callable<Reply>> calls) throws Exception {
-        try (ExecutorService pool = Executors.newFixedThreadPool(calls.size())) {
-            CountDownLatch gate = new CountDownLatch(1);
-            List<Future<Reply>> running = new ArrayList<>();
-            for (Callable<Reply> call : calls) {
-                running.add(pool.submit(() -> {
-                    gate.await();
-                    Thread.sleep(ThreadLocalRandom.current().nextInt(12));
-                    return call.call();
-                }));
-            }
-            gate.countDown();
-            List<Integer> statuses = new ArrayList<>();
-            for (Future<Reply> f : running) statuses.add(f.get(30, TimeUnit.SECONDS).status());
-            return statuses;
-        }
-    }
 
     @Test
     void paymentsDuringASettlementAreNeitherLostNorRefused() throws Exception {
@@ -46,6 +28,7 @@ class LedgerIT extends ApiTestSupport {
             JsonNode invoice = newInvoice(landlord, lease, "2027-01");
             String ref = invoice.get("referenceCode").asText();
             String id = invoice.get("id").asText();
+            overdue(id, 10);
             List<Callable<Reply>> calls = new ArrayList<>();
             for (int i = 0; i < 5; i++) calls.add(() -> transfer(unique("RACE"), 700_000L, "CK " + ref));
             calls.add(() -> post("/v1/leases/" + lease + "/settle-deposit", landlord, Map.of("damageFeeVnd", 100_000)));

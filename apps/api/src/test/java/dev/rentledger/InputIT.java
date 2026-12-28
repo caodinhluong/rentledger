@@ -66,8 +66,10 @@ class InputIT extends ApiTestSupport {
 
         String id = newLease(staff, unique("L"), 0);
         String invoice = newInvoice(staff, id, "2027-01").get("id").asText();
-        refused("/v1/invoices/" + invoice + "/apply-late-fee", staff, Map.of(), "daysOverdue", null, 0, -3);
         refused("/v1/invoices/" + invoice + "/apply-late-fee", staff, Map.of(), "customFeeVnd", 0, -1);
+        refused("/v1/leases/" + id + "/repay-credit", staff, Map.of("amountVnd", 1), "amountVnd", null, 0, -1, 1e15);
+        refused("/v1/leases/" + id + "/repay-credit", staff, Map.of("amountVnd", 1), "note", "x".repeat(501));
+        refused("/v1/webhooks/" + UUID.randomUUID() + "/return", staff, Map.of("reason", "x"), "reason", null, "", "x", "x".repeat(501));
         refused("/v1/invoices/" + invoice + "/void", staff, Map.of(), "reason", "x".repeat(501));
         refused("/v1/leases/" + id + "/settle-deposit", staff, Map.of("damageFeeVnd", 0), "damageFeeVnd", -1, 1e15);
         refused("/v1/leases/" + id + "/settle-deposit", staff, Map.of("damageFeeVnd", 0), "note", "x".repeat(501));

@@ -32,8 +32,10 @@ import java.util.stream.Collectors;
 public class RentLedgerController {
 
     public record VoidInvoiceRequest(@Size(max = 500) String reason) {}
-    public record LateFeeRequest(@Min(1) @Max(3650) Integer daysOverdue, @Positive @Max(1_000_000_000L) Long customFeeVnd) {}
+    public record LateFeeRequest(@Positive @Max(1_000_000_000L) Long customFeeVnd) {}
     public record ManualMatchRequest(@NotNull UUID invoiceId) {}
+    public record ReturnTransferRequest(@NotBlank @Size(max = 500) String reason) {}
+    public record RepayCreditRequest(@NotNull @Positive @Max(100_000_000_000L) Long amountVnd, @Size(max = 500) String note) {}
     public record SettleDepositRequest(@PositiveOrZero @Max(100_000_000_000L) long damageFeeVnd, @Size(max = 500) String note) {}
 
     private final BuildingRepository buildingRepo;
@@ -84,7 +86,7 @@ public class RentLedgerController {
     @GetMapping("/health")
     public Map<String, Object> health() {
         buildingRepo.count(); // fails without the database
-        return Map.of("status", "ok", "version", "2.1.0", "service", "rentledger-api", "demo", props.isDemo());
+        return Map.of("status", "ok", "version", "2.2.0", "service", "rentledger-api", "demo", props.isDemo());
     }
 
     @GetMapping("/v1/buildings")
@@ -99,8 +101,14 @@ public class RentLedgerController {
     @PostMapping("/v1/buildings")
     @RequireRole("LANDLORD")
     @ResponseStatus(HttpStatus.CREATED)
-    public Map<String, Object> createBuilding(@Valid @RequestBody BuildingService.CreateBuildingRequest req, HttpServletRequest request) {
+    public Map<String, Object> createBuilding(@Valid @RequestBody BuildingService.BuildingRequest req, HttpServletRequest request) {
         return Map.of("building", buildingService.create(req, principal(request).email()));
+    }
+
+    @PutMapping("/v1/buildings/{id}")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> updateBuilding(@PathVariable UUID id, @Valid @RequestBody BuildingService.BuildingRequest req, HttpServletRequest request) {
+        return Map.of("building", buildingService.update(id, req, principal(request).email()));
     }
 
     private Optional<UnitLease> leaseOf(AuthPrincipal tenant) {
@@ -131,7 +139,7 @@ public class RentLedgerController {
                     "leases", leases,
                     "invoices", invoices,
                     "trialBalance", new LedgerService.TrialBalance(List.of(), 0L, 0L, true),
-                    "integrity", new LedgerService.LedgerIntegrity(0L, 0L, 0L),
+                    "integrity", new LedgerService.LedgerIntegrity(0L, 0L, 0L, 0L),
                     "journal", List.of(),
                     "webhooks", List.of(),
                     "unmatchedWebhooks", List.of()
@@ -207,8 +215,8 @@ public class RentLedgerController {
 
     @PostMapping("/v1/invoices/{id}/apply-late-fee")
     @RequireRole("ACCOUNTANT")
-    public Map<String, Object> applyLateFee(@PathVariable UUID id, @Valid @RequestBody LateFeeRequest req, HttpServletRequest request) {
-        return Map.of("invoice", billingService.applyLateFee(id, req.daysOverdue(), req.customFeeVnd(), principal(request).email()));
+    public Map<String, Object> applyLateFee(@PathVariable UUID id, @Valid @RequestBody(required = false) LateFeeRequest req, HttpServletRequest request) {
+        return Map.of("invoice", billingService.applyLateFee(id, req != null ? req.customFeeVnd() : null, principal(request).email()));
     }
 
     @PostMapping("/v1/invoices/{id}/void")
@@ -228,6 +236,12 @@ public class RentLedgerController {
     @RequireRole("LANDLORD")
     public LeaseService.DepositSettlementResult settleDeposit(@PathVariable UUID id, @Valid @RequestBody SettleDepositRequest req, HttpServletRequest request) {
         return leaseService.settleDeposit(id, req.damageFeeVnd(), req.note(), principal(request).email());
+    }
+
+    @PostMapping("/v1/leases/{id}/repay-credit")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> repayCredit(@PathVariable UUID id, @Valid @RequestBody RepayCreditRequest req, HttpServletRequest request) {
+        return Map.of("lease", leaseService.repayCredit(id, req.amountVnd(), req.note(), principal(request).email()));
     }
 
     @GetMapping("/v1/buildings/{id}/trial-balance")
@@ -264,6 +278,12 @@ public class RentLedgerController {
     @RequireRole("ACCOUNTANT")
     public ReconciliationService.ReconciliationResult manualMatch(@PathVariable UUID id, @Valid @RequestBody ManualMatchRequest req, HttpServletRequest request) {
         return reconciliationService.manualMatchUnmatchedWebhook(id, req.invoiceId(), principal(request).email());
+    }
+
+    @PostMapping("/v1/webhooks/{id}/return")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> returnTransfer(@PathVariable UUID id, @Valid @RequestBody ReturnTransferRequest req, HttpServletRequest request) {
+        return Map.of("event", reconciliationService.returnUnmatchedTransfer(id, req.reason(), principal(request).email()));
     }
 
     /**

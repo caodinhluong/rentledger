@@ -2,15 +2,15 @@
 
 ---
 
-## ADR-01: Immutable 7-Account Double-Entry Accounting Over Mutable Balances
+## ADR-01: Immutable 8-Account Double-Entry Accounting Over Mutable Balances
 
 **Context:** Storing only `invoice.paid_amount` loses financial auditability when tenants make partial transfers, overpay across billing cycles, pay/refund security deposits, or void mistaken bills.
 
 **Decision:**
 - Persist every monetary state change as a balanced `JournalEntry` + `JournalLine[]` pair validated by `LedgerService.postBalanced()` (`totalDebits == totalCredits && totalDebits > 0`).
-- Maintain a clean 7-account Chart of Accounts:
+- Maintain a clean 8-account Chart of Accounts:
   - Assets (`1xxx`, debit-normal): `1100 Bank Operating Cash`, `1200 Accounts Receivable`
-  - Liabilities (`2xxx`, credit-normal): `2100 Tenant Advance Credit`, `2200 Tenant Security Deposit`
+  - Liabilities (`2xxx`, credit-normal): `2100 Tenant Advance Credit`, `2190 Unidentified Transfers` (ADR-11), `2200 Tenant Security Deposit`
   - Revenues (`4xxx`, credit-normal): `4100 Rental Revenue`, `4200 Utility & Service Revenue`, `4300 Late Fee & Damage Recovery Revenue`
 - Never `DELETE` posted invoices — voiding an unpaid invoice posts an exact symmetric **Credit Memo Reversal** (`INVOICE_VOIDED`), preserving a tamper-evident audit trail and keeping `SUM(DR) == SUM(CR)` invariant at all times.
 
@@ -105,8 +105,47 @@
 **Context:** Hibernate created the tables, with one foreign key and no other rule. "Immutable" was a habit. The trial balance only proves that each entry is balanced, not that the entries match the invoices.
 
 **Decision:**
-- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, and Hibernate only validates.
+- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, and Hibernate only validates.
 - Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on entries, lines and the audit trail, entries whose debits and credits differ when the transaction ends, and lines added to an entry later. The application still connects as owner of the tables, so this stops mistakes, not somebody who has the database password.
 - Partial unique indexes allow one active lease per unit and one monthly invoice per lease and month, also when two requests arrive at once.
-- `GET /v1/buildings/{id}/ledger-integrity` compares `1200` with what invoices still ask for, `2100` with tenant credit and `2200` with deposits, in one statement. The web app shows the result next to the trial balance.
+- `GET /v1/buildings/{id}/ledger-integrity` compares `1200` with what invoices still ask for, `2100` with tenant credit, `2190` with the transfers that wait and `2200` with deposits, in one statement. The web app shows the result next to the trial balance.
 - Settings are checked before the migration runs, so a release that refuses to start has not touched the database.
+
+---
+
+## ADR-11: Money Is in the Ledger From the Day It Arrives
+
+**Context:** A transfer without a reference code was only a row in the queue. Account `1100` was lower than the bank statement until somebody matched it, and money that was not rent stayed in the queue for ever. Credit of a tenant who had left could not be paid back in the ledger at all.
+
+**Decision:**
+- An unmatched transfer posts `DR 1100 / CR 2190` at once. Matching it posts `DR 2190 / CR 1200` (and `CR 2100` for the rest), so the cash is counted once.
+- Every entry belongs to one building, and a transfer without a code does not say which. The optional `accountNo` of the webhook decides, or else the oldest building. If the match turns out to be in another building, the first one gives the money back (`TRANSFER_REASSIGNED`) and the right one receives it. Before the first building exists there is no ledger, and the match books everything.
+- A landlord can take a waiting transfer out with a reason (`DR 2190 / CR 1100`): it went back to the sender, or it is private money on the same account. The event stays as `RETURNED`, so that a repeated webhook does not book it again.
+- `POST /v1/leases/{id}/repay-credit` posts `DR 2100 / CR 1100`, up to the credit of the lease.
+- `V4` books the transfers that wait at the time of the upgrade, dated to the upgrade. The ledger only takes new rows, and backdating would change days that somebody may have reported.
+
+---
+
+## ADR-12: A Late Fee Needs a Due Date and Has a Cap
+
+**Context:** Invoices had no due date. Whoever pressed the button said how many days it was late, each press added a new fee that also counted earlier fees, and a debt of 30,000 VND got a fee of 50,000.
+
+**Decision:**
+- `invoices.due_date` is the day of issue in Vietnam plus `buildings.payment_term_days` (5 unless the landlord changes it, 0 to 60). A change counts for new invoices only.
+- The server counts the days. Until the due date is over, every fee is refused.
+- The fee in total is 1% per day of what is still due of the bill itself, at most 10%, at least 50,000 VND, and never more than that debt. Charging again adds only the difference to what was charged before.
+- Payments count towards the bill first and then towards fees, so there is never a fee on a fee. Damage after a move-out carries none.
+- Another amount (`customFeeVnd`) is possible up to what the rule allows after ten days.
+- Nobody is charged automatically.
+
+---
+
+## ADR-13: Changing the Bank Account Changes Every Open Invoice
+
+**Context:** The VietQR code is stored with the invoice. After a change of the account, open invoices would go on sending money to the old one.
+
+**Decision:**
+- `PUT /v1/buildings/{id}` rewrites the code of every open invoice in the same transaction. Paid and voided ones keep theirs.
+- It locks all leases of the building in the order that a batch uses, then the building, then the open invoices. Billing takes a shared lock on the building, so an invoice is either written before the change and rewritten by it, or it waits and gets the new account.
+- The audit trail records the account before and after. A building carries a version, and a form that was opened before somebody else's change gets `409` instead of putting the old account back.
+- All payments of the building wait for that moment. The account changes once in years.

@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.Map;
 import java.util.UUID;
@@ -23,6 +24,9 @@ class RentLedgerIntegrationIT {
 
     @Autowired
     private ObjectMapper mapper;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Value("${rentledger.webhook-secret}")
     private String webhookSecret;
@@ -268,10 +272,11 @@ class RentLedgerIntegrationIT {
         );
         String inv3Id = mapper.readTree(inv3Res.getBody()).get("invoice").get("id").asText();
 
+        jdbc.update("UPDATE invoices SET due_date = due_date - 10 WHERE id = ?::uuid", inv3Id);
         ResponseEntity<String> lateRes = rest.exchange(
                 "/v1/invoices/" + inv3Id + "/apply-late-fee",
                 HttpMethod.POST,
-                new HttpEntity<>(Map.of("daysOverdue", 5), authHeaders(accountantToken)),
+                new HttpEntity<>(authHeaders(accountantToken)),
                 String.class
         );
         assertThat(lateRes.getStatusCode()).isEqualTo(HttpStatus.OK);

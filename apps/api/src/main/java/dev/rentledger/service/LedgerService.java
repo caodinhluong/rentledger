@@ -18,6 +18,8 @@ public class LedgerService {
     public static final String ACC_CASH = "1100";
     public static final String ACC_AR = "1200";
     public static final String ACC_TENANT_CREDIT = "2100";
+    /** Transfers that nobody could match yet. The money is in the bank, but not ours to call income. */
+    public static final String ACC_UNIDENTIFIED = "2190";
     public static final String ACC_SECURITY_DEPOSIT = "2200";
     public static final String ACC_RENT_REVENUE = "4100";
     public static final String ACC_UTILITY_REVENUE = "4200";
@@ -26,10 +28,10 @@ public class LedgerService {
     public record AccountBalance(String accountCode, String accountName, long totalDebits, long totalCredits, long netBalance) {}
     public record TrialBalance(List<AccountBalance> accounts, long totalDebits, long totalCredits, boolean balanced) {}
 
-    /** What the ledger says minus what invoices and leases say. The trial balance cannot see such a difference. */
-    public record LedgerIntegrity(long receivableDiffVnd, long creditDiffVnd, long depositDiffVnd) {
+    /** What the ledger says minus what invoices, leases and waiting transfers say. The trial balance cannot see such a difference. */
+    public record LedgerIntegrity(long receivableDiffVnd, long creditDiffVnd, long depositDiffVnd, long unidentifiedDiffVnd) {
         public boolean isOk() {
-            return receivableDiffVnd == 0 && creditDiffVnd == 0 && depositDiffVnd == 0;
+            return receivableDiffVnd == 0 && creditDiffVnd == 0 && depositDiffVnd == 0 && unidentifiedDiffVnd == 0;
         }
     }
 
@@ -47,7 +49,8 @@ public class LedgerService {
                 WITH ledger AS (
                   SELECT COALESCE(SUM(l.debit_vnd - l.credit_vnd) FILTER (WHERE l.account_code = '1200'), 0) AS receivable,
                          COALESCE(SUM(l.credit_vnd - l.debit_vnd) FILTER (WHERE l.account_code = '2100'), 0) AS credit,
-                         COALESCE(SUM(l.credit_vnd - l.debit_vnd) FILTER (WHERE l.account_code = '2200'), 0) AS deposit
+                         COALESCE(SUM(l.credit_vnd - l.debit_vnd) FILTER (WHERE l.account_code = '2200'), 0) AS deposit,
+                         COALESCE(SUM(l.credit_vnd - l.debit_vnd) FILTER (WHERE l.account_code = '2190'), 0) AS unidentified
                   FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id WHERE e.building_id = :building
                 ), due AS (
                   SELECT COALESCE(SUM(total_amount_vnd - paid_amount_vnd), 0) AS receivable
@@ -55,12 +58,16 @@ public class LedgerService {
                 ), held AS (
                   SELECT COALESCE(SUM(credit_balance_vnd), 0) AS credit, COALESCE(SUM(security_deposit_vnd), 0) AS deposit
                   FROM unit_leases WHERE building_id = :building
+                ), waiting AS (
+                  SELECT COALESCE(SUM(amount_vnd), 0) AS unidentified
+                  FROM bank_webhook_events WHERE building_id = :building AND outcome = 'UNMATCHED'
                 )
-                SELECT ledger.receivable - due.receivable, ledger.credit - held.credit, ledger.deposit - held.deposit
-                FROM ledger, due, held
+                SELECT ledger.receivable - due.receivable, ledger.credit - held.credit, ledger.deposit - held.deposit,
+                       ledger.unidentified - waiting.unidentified
+                FROM ledger, due, held, waiting
                 """)
                 .param("building", buildingId)
-                .query((rs, n) -> new LedgerIntegrity(rs.getLong(1), rs.getLong(2), rs.getLong(3)))
+                .query((rs, n) -> new LedgerIntegrity(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)))
                 .single();
     }
 

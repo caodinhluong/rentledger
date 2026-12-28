@@ -49,6 +49,8 @@ export const tokenStore = {
 
 export interface BuildingItem {
   id: string;
+  /** Comes back with a change, so that an old form does not undo a newer one. */
+  version: number;
   name: string;
   address: string;
   bankBin: string;
@@ -58,6 +60,7 @@ export interface BuildingItem {
   useEvnProgressive: boolean;
   waterPriceVnd: number;
   serviceFeePerPersonVnd: number;
+  paymentTermDays: number;
 }
 
 export interface LeaseItem {
@@ -111,6 +114,11 @@ export interface InvoiceItem {
   status: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'VOIDED';
   vietqrPayload: string;
   issuedAt: string;
+  /** The last day to pay without a late fee, like 2027-01-05. */
+  dueDate: string;
+  daysOverdue: number;
+  /** What the rule adds today to `lateFeeVnd`. */
+  lateFeeChargeableVnd: number;
   paidAt: string | null;
   voidedAt?: string | null;
   voidReason?: string | null;
@@ -146,12 +154,24 @@ export interface TrialBalance {
   balanced: boolean;
 }
 
-/** What the ledger says minus what invoices and leases say. */
+/** What the ledger says minus what invoices, leases and waiting transfers say. */
 export interface LedgerIntegrity {
   receivableDiffVnd: number;
   creditDiffVnd: number;
   depositDiffVnd: number;
+  unidentifiedDiffVnd: number;
   ok: boolean;
+}
+
+export interface NewLease {
+  unitCode: string;
+  tenantName: string;
+  tenantPhone: string;
+  occupants: number;
+  monthlyRentVnd: number;
+  securityDepositVnd: number;
+  initialElecMeter: number;
+  initialWaterMeter: number;
 }
 
 export interface Invitation {
@@ -161,7 +181,7 @@ export interface Invitation {
   expiresAt: string;
 }
 
-export interface NewBuilding {
+export interface BuildingPayload {
   name: string;
   address: string;
   bankBin: string;
@@ -170,6 +190,7 @@ export interface NewBuilding {
   bankAccountName: string;
   waterPriceVnd: number;
   serviceFeePerPersonVnd: number;
+  paymentTermDays: number;
 }
 
 export interface BankWebhookItem {
@@ -297,8 +318,10 @@ export const api = {
   listAuditLogs: () => req<{ logs: AuditLogItem[] }>('/v1/audit-logs'),
 
   listBuildings: () => req<{ buildings: BuildingItem[] }>('/v1/buildings'),
-  createBuilding: (payload: NewBuilding) =>
+  createBuilding: (payload: BuildingPayload) =>
     req<{ building: BuildingItem }>('/v1/buildings', { method: 'POST', body: JSON.stringify(payload) }),
+  updateBuilding: (id: string, payload: BuildingPayload & { version: number }) =>
+    req<{ building: BuildingItem }>(`/v1/buildings/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   getOverview: (id: string) => req<BuildingOverview>(`/v1/buildings/${id}/overview`),
   issueInvoice: (payload: {
     leaseId: string;
@@ -310,32 +333,26 @@ export const api = {
   }) => req<{ invoice: InvoiceItem }>('/v1/invoices', { method: 'POST', body: JSON.stringify(payload) }),
   applyCredit: (invoiceId: string) =>
     req<{ invoice: InvoiceItem }>(`/v1/invoices/${invoiceId}/apply-credit`, { method: 'POST' }),
-  applyLateFee: (invoiceId: string, daysOverdue: number) =>
-    req<{ invoice: InvoiceItem }>(`/v1/invoices/${invoiceId}/apply-late-fee`, {
-      method: 'POST',
-      body: JSON.stringify({ daysOverdue }),
-    }),
+  applyLateFee: (invoiceId: string) =>
+    req<{ invoice: InvoiceItem }>(`/v1/invoices/${invoiceId}/apply-late-fee`, { method: 'POST' }),
   voidInvoice: (invoiceId: string, reason: string) =>
     req<{ invoice: InvoiceItem }>(`/v1/invoices/${invoiceId}/void`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     }),
-  createLease: (payload: {
-    buildingId: string;
-    unitCode: string;
-    tenantName: string;
-    tenantPhone: string;
-    occupants: number;
-    monthlyRentVnd: number;
-    securityDepositVnd: number;
-    initialElecMeter: number;
-    initialWaterMeter: number;
-  }) => req<{ lease: LeaseItem }>('/v1/leases', { method: 'POST', body: JSON.stringify(payload) }),
+  createLease: (payload: NewLease & { buildingId: string }) => req<{ lease: LeaseItem }>('/v1/leases', { method: 'POST', body: JSON.stringify(payload) }),
   settleDeposit: (leaseId: string, damageFeeVnd: number, note: string) =>
     req<DepositSettlementResult>(`/v1/leases/${leaseId}/settle-deposit`, {
       method: 'POST',
       body: JSON.stringify({ damageFeeVnd, note }),
     }),
+  repayCredit: (leaseId: string, amountVnd: number, note: string) =>
+    req<{ lease: LeaseItem }>(`/v1/leases/${leaseId}/repay-credit`, {
+      method: 'POST',
+      body: JSON.stringify({ amountVnd, note }),
+    }),
+  returnTransfer: (eventId: string, reason: string) =>
+    req<{ event: BankWebhookItem }>(`/v1/webhooks/${eventId}/return`, { method: 'POST', body: JSON.stringify({ reason }) }),
   manualMatchWebhook: (eventId: string, invoiceId: string) =>
     req<ReconciliationResult>(`/v1/webhooks/${eventId}/manual-match`, {
       method: 'POST',

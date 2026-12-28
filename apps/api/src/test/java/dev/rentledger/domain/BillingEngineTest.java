@@ -54,5 +54,6 @@ class BillingEngineTest {
         assertThat(BillingEngine.computeLateFeeVnd(2_000_000L, 1)).isEqualTo(50_000L); // min 50k floor
         assertThat(BillingEngine.computeLateFeeVnd(5_000_000L, 5)).isEqualTo(250_000L); // 5%
         assertThat(BillingEngine.computeLateFeeVnd(5_000_000L, 25)).isEqualTo(500_000L); // capped at 10%
+        assertThat(BillingEngine.computeLateFeeVnd(30_000L, 1)).isEqualTo(30_000L); // never above the debt
     }
 }

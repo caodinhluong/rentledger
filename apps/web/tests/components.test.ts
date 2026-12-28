@@ -5,6 +5,7 @@ import AuthGate from '../src/components/AuthGate.vue';
 import ReconciliationQueue from '../src/components/ReconciliationQueue.vue';
 import LeasesDepositView from '../src/components/LeasesDepositView.vue';
 import FirstSteps from '../src/components/FirstSteps.vue';
+import BuildingForm from '../src/components/BuildingForm.vue';
 import { daysInMonth, type BankWebhookItem, type InvoiceItem, type LeaseItem } from '../src/api';
 
 afterEach(() => {
@@ -55,6 +56,9 @@ const SAMPLE_INVOICE: InvoiceItem = {
   status: 'PARTIALLY_PAID',
   vietqrPayload: '000201010212',
   issuedAt: '2026-12-01T00:00:00Z',
+  dueDate: '2026-12-06',
+  daysOverdue: 0,
+  lateFeeChargeableVnd: 0,
   paidAt: null,
 };
 
@@ -157,6 +161,85 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     expect(mount(FirstSteps, { props: { role: 'ACCOUNTANT' } }).find('form').exists()).toBe(false);
   });
 
+  it('sends the lease that was typed, and starts without any value', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer({ lease: SAMPLE_LEASE }, 201));
+    const wrapper = mount(LeasesDepositView, { props: { buildingId: 'b-1', leases: [], invoices: [], userRole: 'LANDLORD' } });
+    const inputs = wrapper.findAll<HTMLInputElement>('form input');
+    expect(inputs.map((i) => i.element.value)).toEqual(Array(8).fill(''));
+    expect(inputs.filter((i) => !i.element.required)).toHaveLength(1); // the phone
+    const typed = ['P7', 'Lan', '', '3', '2500000', '0', '1234', '56'];
+    for (const [i, value] of typed.entries()) await inputs[i]!.setValue(value);
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({
+      path: '/v1/leases',
+      body: {
+        buildingId: 'b-1',
+        unitCode: 'P7',
+        tenantName: 'Lan',
+        tenantPhone: '',
+        occupants: 3,
+        monthlyRentVnd: 2_500_000,
+        securityDepositVnd: 0,
+        initialElecMeter: 1234,
+        initialWaterMeter: 56,
+      },
+    });
+    expect(inputs.map((i) => i.element.value)).toEqual(Array(8).fill(''));
+  });
+
+  it('books credit that went back to a tenant who has left', async () => {
+    const left: LeaseItem = { ...SAMPLE_LEASE, active: false, status: 'SETTLED', securityDepositVnd: 0 };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ lease: { ...left, creditBalanceVnd: 0 } }));
+    const props = { buildingId: 'b-1', leases: [left], invoices: [] };
+    expect(mount(LeasesDepositView, { props: { ...props, userRole: 'ACCOUNTANT' } }).text()).not.toContain('Pay the credit back');
+    const wrapper = mount(LeasesDepositView, { props: { ...props, userRole: 'LANDLORD' } });
+    await wrapper.findAll('button').find((b) => b.text().includes('Pay the credit back'))!.trigger('click');
+    await wrapper.get('[data-testid="repay-form"]').trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({ path: '/v1/leases/lease-1/repay-credit', body: { amountVnd: 300_000, note: '' } });
+    expect(wrapper.emitted('updated')).toBeTruthy();
+  });
+
+  it('takes a transfer out of the ledger only with a reason, and only for a landlord', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ event: SAMPLE_UNMATCHED }));
+    const props = { unmatched: [SAMPLE_UNMATCHED], invoices: [SAMPLE_INVOICE] };
+    expect(mount(ReconciliationQueue, { props: { ...props, userRole: 'ACCOUNTANT' } }).text()).not.toContain('Not for an invoice');
+    const wrapper = mount(ReconciliationQueue, { props: { ...props, userRole: 'LANDLORD' } });
+    await wrapper.findAll('button').find((b) => b.text().includes('Not for an invoice'))!.trigger('click');
+    const reason = wrapper.get<HTMLInputElement>('[data-testid="return-form"] input');
+    expect(reason.element.required).toBe(true);
+    await reason.setValue('sent back');
+    await wrapper.get('[data-testid="return-form"]').trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({ path: '/v1/webhooks/wh-1/return', body: { reason: 'sent back' } });
+    expect(wrapper.emitted('matched')).toBeTruthy();
+  });
+
+  it('changes a building with its present values as the start', async () => {
+    const payload = {
+      name: 'House',
+      address: '1 Street',
+      bankBin: '970422',
+      bankName: 'MB',
+      bankAccountNo: '1111',
+      bankAccountName: 'OWNER',
+      waterPriceVnd: 25_000,
+      serviceFeePerPersonVnd: 0,
+      paymentTermDays: 5,
+    };
+    const building = { ...payload, id: 'b-1', version: 3, useEvnProgressive: true };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ building: { ...building, version: 4, bankAccountNo: '2222' } }));
+    const wrapper = mount(BuildingForm, { props: { building } });
+    await wrapper.findAll('input')[4]!.setValue('2222');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({ path: '/v1/buildings/b-1', body: { ...payload, bankAccountNo: '2222', version: 3 } });
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('PUT');
+    expect(wrapper.get('[data-testid="building-notice"]').text()).toContain('2222');
+    expect(mount(BuildingForm).findAll<HTMLInputElement>('input').map((i) => i.element.value)).toEqual(Array(9).fill(''));
+  });
+
   it('knows how long a month is', () => {
     expect(['2027-01', '2027-02', '2028-02', '2027-04', ''].map(daysInMonth)).toEqual([31, 28, 29, 30, 31]);
   });
@@ -223,8 +306,16 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
       .findAll('button')
       .find((b) => b.text().includes('Move-Out Deposit Settlement'))!;
     await settleBtn.trigger('click');
+    const damage = landlordWrapper.get<HTMLInputElement>('#damage-fee');
+    expect([damage.element.value, damage.element.required]).toEqual(['', true]);
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    await landlordWrapper.get('[data-testid="deposit-settlement-panel"]').trigger('submit');
+    expect(fetchMock).not.toHaveBeenCalled(); // an empty field is not a decision for zero
+    await damage.setValue(200_000);
 
     const refundText = landlordWrapper.get('[data-testid="settlement-refund-preview"]').text();
     expect(refundText.replace(/[^\d]/g, '')).toBe('3402000');
+    await landlordWrapper.setProps({ leases: [{ ...SAMPLE_LEASE, creditBalanceVnd: 0 }] }); // paid back while the panel is open
+    expect(landlordWrapper.get('[data-testid="settlement-refund-preview"]').text().replace(/[^\d]/g, '')).toBe('3102000');
   });
 });

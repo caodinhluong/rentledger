@@ -29,8 +29,12 @@ public class BankWebhookEvent {
     @Column(name = "matched_invoice_id")
     private UUID matchedInvoiceId;
 
+    /** Whose ledger took it in on account 2190. Null: matched at once, or there was no building yet. */
+    @Column(name = "building_id")
+    private UUID buildingId;
+
     @Column(name = "outcome", nullable = false)
-    private String outcome; // RECONCILED_FULL | RECONCILED_PARTIAL | RECONCILED_OVERPAID | MANUALLY_RECONCILED | UNMATCHED
+    private String outcome; // RECONCILED_FULL | RECONCILED_PARTIAL | RECONCILED_OVERPAID | MANUALLY_RECONCILED | UNMATCHED | RETURNED
 
     @Column(name = "overpayment_vnd", nullable = false)
     private long overpaymentVnd = 0L;
@@ -57,6 +61,8 @@ public class BankWebhookEvent {
     public void setExtractedRefCode(String extractedRefCode) { this.extractedRefCode = extractedRefCode; }
     public UUID getMatchedInvoiceId() { return matchedInvoiceId; }
     public void setMatchedInvoiceId(UUID matchedInvoiceId) { this.matchedInvoiceId = matchedInvoiceId; }
+    public UUID getBuildingId() { return buildingId; }
+    public void setBuildingId(UUID buildingId) { this.buildingId = buildingId; }
     public String getOutcome() { return outcome; }
     public void setOutcome(String outcome) { this.outcome = outcome; }
     public long getOverpaymentVnd() { return overpaymentVnd; }
