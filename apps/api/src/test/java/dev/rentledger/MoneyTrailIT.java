@@ -428,6 +428,121 @@ class MoneyTrailIT extends ApiTestSupport {
         assertThat(invoice(landlord, bill.get("id").asText()).get("paidAmountVnd").asLong()).isEqualTo(40_000L);
     }
 
+    private Map<String, Object> terms(String landlord, String building, String lease) {
+        for (JsonNode l : get("/v1/buildings/" + building + "/overview", landlord).body().get("leases")) {
+            if (!l.get("id").asText().equals(lease)) continue;
+            Map<String, Object> body = new HashMap<>();
+            for (String key : List.of("tenantName", "tenantPhone", "occupants", "monthlyRentVnd", "securityDepositVnd", "lastElecMeter", "lastWaterMeter", "version")) {
+                body.put(key, l.get(key));
+            }
+            return body;
+        }
+        throw new AssertionError(lease);
+    }
+
+    @Test
+    void aLeaseChangesFromTheNextInvoiceOnAndTheLedgerFollowsTheDeposit() {
+        String landlord = login("landlord");
+        String building = newBuilding(landlord, unique("ACC"));
+        String lease = leaseIn(landlord, building, 5_000_000);
+        String path = "/v1/leases/" + lease;
+        JsonNode before = newInvoice(landlord, lease, "2027-01");
+
+        Map<String, Object> terms = terms(landlord, building, lease);
+        assertThat(put(path, login("accountant"), terms).status()).isEqualTo(403);
+        terms.putAll(Map.of("tenantName", " Lan ", "occupants", 2, "monthlyRentVnd", 4_000_000));
+        Reply changed = put(path, landlord, terms);
+        assertThat(changed.status()).as("%s", changed.body()).isEqualTo(200);
+        assertThat(changed.body().get("lease").get("tenantName").asText()).isEqualTo("Lan");
+        assertThat(put(path, landlord, terms).status()).as("the form is old now").isEqualTo(409);
+        assertThat(invoice(landlord, before.get("id").asText()).get("totalAmountVnd")).isEqualTo(before.get("totalAmountVnd"));
+        JsonNode after = newInvoice(landlord, lease, "2027-02");
+        assertThat(after.get("rentAmountVnd").asLong()).isEqualTo(4_000_000L);
+        assertThat(after.get("serviceFeeVnd").asLong()).isEqualTo(300_000L);
+
+        long cash = balance(landlord, building, "1100");
+        for (long deposit : new long[]{6_500_000L, 1_000_000L, 0L}) {
+            terms = terms(landlord, building, lease);
+            terms.put("securityDepositVnd", deposit);
+            assertThat(put(path, landlord, terms).status()).as("needs a reason").isEqualTo(400);
+            terms.put("reason", "agreed");
+            assertThat(put(path, landlord, terms).status()).isEqualTo(200);
+            assertThat(balance(landlord, building, "1100")).isEqualTo(cash + deposit - 5_000_000L);
+            assertSound(landlord, building);
+        }
+
+        // A new meter starts at zero
+        assertThat(newInvoiceWith(landlord, lease, "2027-03", 120).status()).isEqualTo(201);
+        assertThat(newInvoiceWith(landlord, lease, "2027-04", 30).status()).isEqualTo(400);
+        terms = terms(landlord, building, lease);
+        terms.put("lastElecMeter", 0);
+        assertThat(put(path, landlord, terms).status()).isEqualTo(400);
+        terms.put("reason", "new meter");
+        assertThat(put(path, landlord, terms).status()).isEqualTo(200);
+        assertThat(newInvoiceWith(landlord, lease, "2027-04", 30).body().get("invoice").get("elecKwh").asInt()).isEqualTo(30);
+        assertThat(jdbc.queryForObject("SELECT detail FROM audit_logs WHERE action = 'lease.updated' ORDER BY created_at DESC LIMIT 1", String.class))
+                .contains("meters=120/0", "meters=0/0", "new meter");
+
+        terms = terms(landlord, building, lease);
+        for (String key : terms.keySet().stream().filter(k -> !k.equals("tenantPhone")).toList()) {
+            Map<String, Object> incomplete = new HashMap<>(terms);
+            incomplete.remove(key);
+            assertThat(put(path, landlord, incomplete).status()).as("without " + key).isEqualTo(400);
+        }
+        assertThat(post(path + "/settle-deposit", landlord, Map.of("damageFeeVnd", 0)).status()).isEqualTo(200);
+        assertThat(put(path, landlord, terms(landlord, building, lease)).status()).as("settled").isEqualTo(409);
+        assertSound(landlord, building);
+    }
+
+    /** Otherwise the new bill would start from a reading that nobody meant, and the use of a month would be lost. */
+    @Test
+    void aBillIsNotVoidedAfterItsMetersWereChanged() {
+        String landlord = login("landlord");
+        String building = newBuilding(landlord, unique("ACC"));
+        String lease = leaseIn(landlord, building, 0);
+        String path = "/v1/leases/" + lease;
+        String older = newInvoiceWith(landlord, lease, "2027-01", 50).body().get("invoice").get("id").asText();
+        String wrong = newInvoiceWith(landlord, lease, "2027-02", 1200).body().get("invoice").get("id").asText();
+        Map<String, Object> terms = terms(landlord, building, lease);
+        terms.putAll(Map.of("lastElecMeter", 120, "reason", "typing error"));
+        assertThat(put(path, landlord, terms).status()).isEqualTo(200);
+        Reply refused = post("/v1/invoices/" + wrong + "/void", landlord, Map.of());
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(refused.body().get("error").asText()).contains("1200 kWh and 0 m³");
+
+        terms = terms(landlord, building, lease);
+        terms.putAll(Map.of("lastElecMeter", 1200, "reason", "back"));
+        assertThat(put(path, landlord, terms).status()).isEqualTo(200);
+        assertThat(post("/v1/invoices/" + wrong + "/void", landlord, Map.of()).status()).isEqualTo(200);
+        assertThat(newInvoiceWith(landlord, lease, "2027-02", 120).body().get("invoice").get("elecKwh").asInt()).isEqualTo(70);
+        assertThat(post("/v1/invoices/" + older + "/void", landlord, Map.of()).status()).as("not the last bill").isEqualTo(200);
+        assertThat(terms(landlord, building, lease).get("lastElecMeter")).hasToString("120");
+        assertSound(landlord, building);
+    }
+
+    private Reply newInvoiceWith(String staff, String lease, String period, int kwh) {
+        Map<String, Object> body = invoiceRequest(lease, period);
+        body.put("newElecMeter", kwh);
+        return post("/v1/invoices", staff, body);
+    }
+
+    /** The settlement pays out the deposit that it finds after the lock. */
+    @Test
+    void aChangedDepositAndASettlementWaitForEachOther() throws Exception {
+        String landlord = login("landlord");
+        String building = newBuilding(landlord, unique("ACC"));
+        String lease = leaseIn(landlord, building, 5_000_000);
+        Map<String, Object> terms = terms(landlord, building, lease);
+        terms.putAll(Map.of("securityDepositVnd", 1_000_000, "reason", "typing error"));
+        Reply late = waitsFor(() -> jdbc.update("UPDATE unit_leases SET version = version + 1 WHERE id = ?::uuid", lease), () -> put("/v1/leases/" + lease, landlord, terms));
+        assertThat(late.status()).isEqualTo(409);
+        assertThat(together(List.of(
+                () -> put("/v1/leases/" + lease, landlord, terms(landlord, building, lease)),
+                () -> post("/v1/leases/" + lease + "/settle-deposit", landlord, Map.of("damageFeeVnd", 0))))).last().isEqualTo(200);
+        assertSound(landlord, building);
+        assertThat(balance(landlord, building, "2200")).isZero();
+    }
+
     private long version(String building) {
         return jdbc.queryForObject("SELECT version FROM buildings WHERE id = ?::uuid", Long.class, building);
     }

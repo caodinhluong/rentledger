@@ -1,6 +1,5 @@
 package dev.rentledger.entity;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.UUID;
@@ -12,8 +11,7 @@ public class UnitLease {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
-    /** Catches a change that forgot the locks of LeaseLocks. */
-    @JsonIgnore
+    /** Catches a change that forgot the locks of LeaseLocks, and a form that was opened before somebody else's change. */
     @Version
     private long version;
 
@@ -60,6 +58,7 @@ public class UnitLease {
     private Instant createdAt = Instant.now();
 
     public UUID getId() { return id; }
+    public long getVersion() { return version; }
     public UUID getBuildingId() { return buildingId; }
     public void setBuildingId(UUID buildingId) { this.buildingId = buildingId; }
     public String getUnitCode() { return unitCode; }

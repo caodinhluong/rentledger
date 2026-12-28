@@ -12,7 +12,7 @@ class RentLedgerPropertiesTest {
     private static final String GOOD = "0123456789abcdef0123456789abcdef";
 
     private static RentLedgerProperties with(String webhook, String jwt) {
-        return new RentLedgerProperties(webhook, jwt, "false", null, null);
+        return new RentLedgerProperties(webhook, jwt, "false", null, null, null);
     }
 
     @Test
@@ -26,9 +26,9 @@ class RentLedgerPropertiesTest {
 
     @Test
     void demoIsTrueOrFalseAndNothingInBetween() {
-        assertThat(new RentLedgerProperties(GOOD, GOOD, "TRUE", null, null).isDemo()).isTrue();
+        assertThat(new RentLedgerProperties(GOOD, GOOD, "TRUE", null, null, null).isDemo()).isTrue();
         for (String unclear : Arrays.asList(null, "", "1", "0", "yes", "off")) {
-            assertThatThrownBy(() -> new RentLedgerProperties(GOOD, GOOD, unclear, null, null)).hasMessageContaining("RENTLEDGER_DEMO");
+            assertThatThrownBy(() -> new RentLedgerProperties(GOOD, GOOD, unclear, null, null, null)).hasMessageContaining("RENTLEDGER_DEMO");
         }
     }
 }

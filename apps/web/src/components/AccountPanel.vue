@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import { api, canRole, tokenStore, type AccountItem, type AuthUser } from '../api';
+import { api, canRole, tokenStore, type AccountItem, type AuthUser, type ResetCode } from '../api';
 
 const props = defineProps<{ user: AuthUser }>();
 const emit = defineEmits<{ signedOut: [] }>();
@@ -11,6 +11,7 @@ const newPassword = ref('');
 const accounts = ref<AccountItem[]>([]);
 /** The account that is about to be closed. */
 const closing = ref('');
+const resetCode = ref<ResetCode | null>(null);
 const busy = ref(false);
 const notice = ref('');
 const error = ref('');
@@ -21,6 +22,7 @@ async function run(work: () => Promise<string>) {
   busy.value = true;
   notice.value = '';
   error.value = '';
+  resetCode.value = null;
   try {
     notice.value = await work();
   } catch (err) {
@@ -56,6 +58,12 @@ const signOutEverywhere = () =>
     return '';
   });
 
+const createResetCode = (account: AccountItem) =>
+  run(async () => {
+    resetCode.value = await api.createResetCode(account.id);
+    return '';
+  });
+
 const setAccess = (account: AccountItem, open: boolean) =>
   run(async () => {
     await api.setAccess(account.id, open);
@@ -69,6 +77,15 @@ const setAccess = (account: AccountItem, open: boolean) =>
   <div class="space-y-5 text-xs">
     <p v-if="notice" data-testid="account-notice" role="status" class="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-4 py-2.5 text-emerald-200">{{ notice }}</p>
     <p v-if="error" role="alert" class="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-2.5 text-rose-200">{{ error }}</p>
+
+    <div v-if="resetCode" data-testid="reset-code" class="rounded-xl border border-sky-500/40 bg-sky-950/30 px-4 py-3 text-sky-100">
+      Reset code for {{ resetCode.email }}:
+      <strong class="select-all font-mono text-sm text-white">{{ resetCode.code }}</strong>
+      <div class="mt-1 text-sky-200/80">
+        Shown only now. It works once, until {{ new Date(resetCode.expiresAt).toLocaleString() }}, under “Forgot the password?” on the sign-in page.
+        Give it only to this person: whoever has it gets into the account.
+      </div>
+    </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
       <form class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-5" data-testid="password-form" @submit.prevent="changePassword">
@@ -112,9 +129,14 @@ const setAccess = (account: AccountItem, open: boolean) =>
             <button v-if="!a.open" type="button" :disabled="busy" class="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-50" @click="setAccess(a, true)">
               Let them in again
             </button>
-            <button v-else-if="closing !== a.id" type="button" class="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800" @click="closing = a.id">
-              Close
-            </button>
+            <template v-else-if="closing !== a.id">
+              <button v-if="a.role !== 'LANDLORD'" type="button" :disabled="busy" class="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-50" @click="createResetCode(a)">
+                Forgot the password
+              </button>
+              <button type="button" class="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800" @click="closing = a.id">
+                Close
+              </button>
+            </template>
             <template v-else>
               <button type="button" :disabled="busy" class="rounded-lg bg-rose-500 px-3 py-1.5 font-bold text-white hover:bg-rose-400 disabled:opacity-50" @click="setAccess(a, false)">
                 Yes, close it

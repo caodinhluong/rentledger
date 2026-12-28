@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { DoorOpen, PlusCircle, ShieldCheck, Undo2, UserPlus } from 'lucide-vue-next';
-import { api, canRole, formatVnd, type InvoiceItem, type LeaseItem, type NewLease, type UserRole } from '../api';
+import { computed, nextTick, ref, watch } from 'vue';
+import { DoorOpen, Pencil, PlusCircle, ShieldCheck, Undo2, UserPlus } from 'lucide-vue-next';
+import { api, canRole, formatVnd, type InvoiceItem, type LeaseChange, type LeaseItem, type NewLease, type UserRole } from '../api';
 
 const props = defineProps<{
   buildingId: string;
@@ -31,6 +31,43 @@ type LeaseForm = Record<(typeof leaseFields)[number]['key'], string | number>;
 const emptyLease = () => Object.fromEntries(leaseFields.map((f) => [f.key, ''])) as LeaseForm;
 const newLease = ref(emptyLease());
 
+// Change of a lease
+const changeFields = [
+  ...leaseFields.filter((f) => ['tenantName', 'tenantPhone', 'occupants', 'monthlyRentVnd', 'securityDepositVnd'].includes(f.key)),
+  { key: 'lastElecMeter', label: 'Electricity meter at the last bill (kWh)', type: 'number', min: 0 },
+  { key: 'lastWaterMeter', label: 'Water meter at the last bill (m³)', type: 'number', min: 0 },
+] as Array<{ key: Exclude<keyof LeaseChange, 'version' | 'reason'>; label: string; type: string; min?: number; max?: number; maxlength?: number; optional?: boolean }>;
+/** As it was when the form was opened. A later change is refused by its version. */
+const changing = ref<LeaseItem | null>(null);
+const change = ref<LeaseChange>({} as LeaseChange);
+const needsReason = computed(() =>
+  (['securityDepositVnd', 'lastElecMeter', 'lastWaterMeter'] as const).some((key) => change.value[key] !== changing.value?.[key]),
+);
+
+function startChange(lease: LeaseItem) {
+  const { tenantName, tenantPhone, occupants, monthlyRentVnd, securityDepositVnd, lastElecMeter, lastWaterMeter, version } = lease;
+  change.value = { tenantName, tenantPhone: tenantPhone ?? '', occupants, monthlyRentVnd, securityDepositVnd, lastElecMeter, lastWaterMeter, version, reason: '' };
+  changing.value = lease;
+}
+
+async function confirmChange() {
+  if (!changing.value) return;
+  busy.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    const { lease } = await api.updateLease(changing.value.id, change.value);
+    notice.value = `Changed ${lease.unitCode}. Rent and people count from the next invoice on.`;
+    changing.value = null;
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'The lease was not changed';
+  } finally {
+    busy.value = false;
+  }
+  // Also after a refusal: the lease on the page may be an old one
+  emit('updated');
+}
+
 // Move-out settlement state
 const settlingId = ref('');
 const settlingLease = computed(() => props.leases.find((l) => l.id === settlingId.value));
@@ -46,6 +83,15 @@ const repayNote = ref('');
 const busy = ref(false);
 const notice = ref('');
 const error = ref('');
+
+/** The cards can fill several screens, so what just opened or was answered comes into view. */
+const root = ref<HTMLElement | null>(null);
+watch([() => changing.value?.id, settlingId, notice, error], async ([change, settling, done, failed], before) => {
+  const now = [change && 'lease-change-form', settling && 'deposit-settlement-panel', done && 'lease-notice', failed && 'lease-error'];
+  const shown = now.filter((name, i) => name && [change, settling, done, failed][i] !== before[i]).pop();
+  await nextTick();
+  if (shown) root.value?.querySelector(`[data-testid="${shown}"]`)?.scrollIntoView?.({ block: 'center' });
+});
 
 function openArForLease(leaseId: string): number {
   return props.invoices
@@ -155,7 +201,7 @@ async function confirmRepayment() {
 </script>
 
 <template>
-  <div class="space-y-5">
+  <div ref="root" class="space-y-5">
     <div
       v-if="notice"
       data-testid="lease-notice"
@@ -165,6 +211,7 @@ async function confirmRepayment() {
     </div>
     <div
       v-if="error"
+      data-testid="lease-error"
       role="alert"
       class="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-2.5 text-xs text-rose-200"
     >
@@ -250,6 +297,14 @@ async function confirmRepayment() {
         <button
           v-if="isLandlord && l.active"
           type="button"
+          class="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+          @click="startChange(l)"
+        >
+          <Pencil class="h-3.5 w-3.5" /> Change the lease
+        </button>
+        <button
+          v-if="isLandlord && l.active"
+          type="button"
           class="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20"
           @click="startSettlement(l)"
         >
@@ -287,6 +342,37 @@ async function confirmRepayment() {
         </form>
       </div>
     </div>
+
+    <form
+      v-if="changing"
+      data-testid="lease-change-form"
+      class="rounded-xl border border-slate-700 bg-slate-950 p-5 space-y-3 text-xs"
+      @submit.prevent="confirmChange"
+    >
+      <h3 class="text-sm font-semibold text-white">Change the lease of {{ changing.unitCode }} ({{ changing.tenantName }})</h3>
+      <p class="text-slate-400">
+        Rent and people count from the next invoice on. Invoices that are out stay as they are. Another deposit is booked as money received or paid
+        back (1100 / 2200). Change a meter to correct the first reading, or to enter where a new meter starts. If a wrong reading is on a bill, void the bill
+        instead: that takes the meters back.
+      </p>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <label v-for="f in changeFields" :key="f.key" class="block space-y-1 text-slate-400">
+          <span>{{ f.label }}</span>
+          <input v-if="f.type === 'number'" v-model.number="change[f.key]" required type="number" :min="f.min" :max="f.max" :class="[INPUT, 'font-mono']" />
+          <input v-else v-model.trim="change[f.key]" :required="!f.optional" :type="f.type" :maxlength="f.maxlength" :class="INPUT" />
+        </label>
+        <label v-if="needsReason" class="col-span-2 block space-y-1 text-amber-200">
+          <span>Why the deposit or a meter changes</span>
+          <input v-model.trim="change.reason" required maxlength="500" :class="INPUT" />
+        </label>
+      </div>
+      <div class="flex gap-3">
+        <button type="submit" :disabled="busy" class="rounded-lg bg-emerald-500 px-4 py-2 font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50">
+          Save the lease
+        </button>
+        <button type="button" class="text-slate-400 hover:text-white" @click="changing = null">Cancel</button>
+      </div>
+    </form>
 
     <!-- Settlement Preview Modal Card -->
     <form

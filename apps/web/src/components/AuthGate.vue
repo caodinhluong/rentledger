@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import { KeyRound, Landmark, ShieldCheck, UserPlus } from 'lucide-vue-next';
 import { api, tokenStore, type AuthUser } from '../api';
 
 defineProps<{ demo: boolean; notice?: string }>();
 const emit = defineEmits<{ authenticated: [user: AuthUser] }>();
 
-const mode = ref<'login' | 'register'>('login');
+const mode = ref<'login' | 'register' | 'reset'>('login');
 const name = ref('');
 const email = ref('');
 const password = ref('');
 const inviteCode = ref('');
+const resetCode = ref('');
 const busy = ref(false);
 const error = ref('');
+
+// A wrong guess must not become the new password
+watch(mode, () => (password.value = error.value = ''));
 
 const demoAccounts = [
   {
@@ -59,7 +63,9 @@ async function handleSubmit() {
     const res =
       mode.value === 'login'
         ? await api.login(email.value, password.value)
-        : await api.register(name.value, email.value, password.value, inviteCode.value);
+        : mode.value === 'reset'
+          ? await api.resetPassword(resetCode.value, password.value)
+          : await api.register(name.value, email.value, password.value, inviteCode.value);
     tokenStore.set(res);
     emit('authenticated', res.user);
   } catch (err) {
@@ -84,7 +90,7 @@ async function handleSubmit() {
               <div class="flex items-center gap-2">
                 <span class="text-lg font-bold text-white">RentLedger</span>
                 <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                  v2.3
+                  v2.4
                 </span>
               </div>
               <p class="text-[11px] text-slate-400">
@@ -166,7 +172,23 @@ async function handleSubmit() {
               class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
             />
           </div>
-          <div>
+          <template v-if="mode === 'reset'">
+            <p class="text-xs text-slate-400">Ask your landlord for a reset code. It works once, for 24 hours.</p>
+            <div>
+              <label for="reset-code" class="block text-[11px] text-slate-400 mb-1">Reset code</label>
+              <input
+                id="reset-code"
+                v-model="resetCode"
+                type="text"
+                required
+                maxlength="40"
+                autocomplete="off"
+                placeholder="XXXX-XXXX-XXXX-XXXX"
+                class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+              />
+            </div>
+          </template>
+          <div v-else>
             <label class="block text-[11px] text-slate-400 mb-1">Email</label>
             <input
               v-model="email"
@@ -176,13 +198,14 @@ async function handleSubmit() {
             />
           </div>
           <div>
-            <label class="block text-[11px] text-slate-400 mb-1">Password</label>
+            <label for="password" class="block text-[11px] text-slate-400 mb-1">{{ mode === 'reset' ? 'New password (8 characters or more)' : 'Password' }}</label>
             <input
+              id="password"
               v-model="password"
               type="password"
               required
-              :minlength="mode === 'register' ? 8 : undefined"
-              :autocomplete="mode === 'register' ? 'new-password' : 'current-password'"
+              :minlength="mode === 'login' ? undefined : 8"
+              :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
               class="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
             />
           </div>
@@ -203,7 +226,10 @@ async function handleSubmit() {
             :disabled="busy"
             class="w-full rounded-lg bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
-            {{ mode === 'login' ? 'Sign In to RentLedger' : 'Create Account' }}
+            {{ mode === 'login' ? 'Sign In to RentLedger' : mode === 'reset' ? 'Set the new password' : 'Create Account' }}
+          </button>
+          <button v-if="mode === 'login'" type="button" class="text-xs text-slate-400 underline hover:text-white" @click="mode = 'reset'">
+            Forgot the password?
           </button>
         </form>
       </div>

@@ -252,7 +252,7 @@ async function submitNewInvoice() {
             <div class="flex items-center gap-2">
               <span class="font-semibold tracking-tight text-white">RentLedger</span>
               <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                v2.3
+                v2.4
               </span>
               <span
                 v-if="store.user.role === 'TENANT'"
@@ -726,6 +726,7 @@ async function submitNewInvoice() {
         <!-- TAB 3: LEASES & SECURITY DEPOSITS (2200) -->
         <section v-if="activeTab === 'leases' && isAccountant">
           <LeasesDepositView
+            :key="store.overview.building.id"
             :building-id="store.overview.building.id"
             :leases="store.overview.leases"
             :invoices="store.overview.invoices"

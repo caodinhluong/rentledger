@@ -36,6 +36,7 @@ services:
       RENTLEDGER_DEMO: ${DEMO:-false}
       RENTLEDGER_ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       RENTLEDGER_ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      RENTLEDGER_RESET_CODE_FOR: ${RESET_CODE_FOR:-}
     ports:
       - "${API_PORT:-8081}:8081"
     healthcheck:

@@ -34,3 +34,5 @@ rentledger:
   # The first landlord. Only used while there is no account with this email.
   admin-email: ${RENTLEDGER_ADMIN_EMAIL:}
   admin-password: ${RENTLEDGER_ADMIN_PASSWORD:}
+  # A landlord who forgot the password: every start writes a new code for this address to the log.
+  reset-code-for: ${RENTLEDGER_RESET_CODE_FOR:}

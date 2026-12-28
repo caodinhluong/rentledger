@@ -31,6 +31,7 @@ const SAMPLE_LEASE: LeaseItem = {
   active: true,
   status: 'ACTIVE',
   settledAt: null,
+  version: 7,
 };
 
 const SAMPLE_INVOICE: InvoiceItem = {
@@ -137,6 +138,56 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     });
     expect(wrapper.get('[role=alert]').text()).toBe('The invitation code is wrong');
     expect(wrapper.emitted('authenticated')).toBeFalsy();
+  });
+
+  it('sets a new password with a reset code', async () => {
+    const tokens = { accessToken: 'a', refreshToken: 'r', user: { id: 'u-1', email: 'lan@example.test', name: 'Lan', role: 'TENANT', leaseId: null, unitCode: null } };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer(tokens));
+    const wrapper = mount(AuthGate, { props: { demo: false } });
+    await wrapper.get('#password').setValue('a wrong guess');
+    await wrapper.findAll('button').find((b) => b.text() === 'Forgot the password?')!.trigger('click');
+    expect(wrapper.get<HTMLInputElement>('#password').element.value).toBe('');
+    expect(wrapper.findAll('form input')).toHaveLength(2);
+    await wrapper.get('#reset-code').setValue('ABCD-EFGH-JKMN-PQRS');
+    await wrapper.get('#password').setValue('a new password');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({ path: '/v1/auth/reset-password', body: { resetCode: 'ABCD-EFGH-JKMN-PQRS', newPassword: 'a new password' } });
+    expect(wrapper.emitted('authenticated')).toEqual([[tokens.user]]);
+    expect(tokenStore.getAccess()).toBe('a');
+  });
+
+  it('changes a lease, and asks why only for the deposit and the meters', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ error: 'Lease P302 changed in the meantime' }, 409));
+    const props = { buildingId: 'b-1', leases: [SAMPLE_LEASE], invoices: [] };
+    expect(mount(LeasesDepositView, { props: { ...props, userRole: 'ACCOUNTANT' } }).text()).not.toContain('Change the lease');
+    const wrapper = mount(LeasesDepositView, { props: { ...props, userRole: 'LANDLORD' } });
+    await wrapper.findAll('button').find((b) => b.text() === 'Change the lease')!.trigger('click');
+    const form = wrapper.get('[data-testid="lease-change-form"]');
+    expect(form.findAll<HTMLInputElement>('input').map((i) => i.element.value)).toEqual(['Vu Thi Mai Anh', '0988000106', '2', '5000000', '5000000', '2030', '108']);
+    await form.findAll('input')[3]!.setValue('5500000');
+    expect(form.text()).not.toContain('Why the deposit');
+    await form.findAll('input')[4]!.setValue('5500000');
+    await form.findAll('input')[7]!.setValue('raised with the rent');
+    await form.trigger('submit');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({
+      path: '/v1/leases/lease-1',
+      body: {
+        tenantName: 'Vu Thi Mai Anh',
+        tenantPhone: '0988000106',
+        occupants: 2,
+        monthlyRentVnd: 5_500_000,
+        securityDepositVnd: 5_500_000,
+        lastElecMeter: 2030,
+        lastWaterMeter: 108,
+        version: 7,
+        reason: 'raised with the rent',
+      },
+    });
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('PUT');
+    expect(wrapper.get('[role=alert]').text()).toContain('in the meantime');
+    expect(wrapper.emitted('updated')).toBeTruthy();
   });
 
   it('shows a landlord the code for the tenant of a lease', async () => {
@@ -247,12 +298,29 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     await flushPromises();
     const [own, other, demo] = wrapper.findAll('[data-testid="account-row"]');
     expect([own!, demo!].some((row) => row.find('button').exists())).toBe(false);
-    await other!.get('button').trigger('click');
+    await other!.findAll('button').find((b) => b.text() === 'Close')!.trigger('click');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await other!.findAll('button').find((b) => b.text() === 'Yes, close it')!.trigger('click');
     await flushPromises();
     expect(new URL(String(fetchMock.mock.calls[1]![0])).pathname).toBe('/v1/accounts/u-2/close');
     expect(mount(AccountPanel, { props: { user: { ...person, role: 'TENANT' } } }).text()).not.toContain('People with an account');
+  });
+
+  it('shows a landlord the reset code of somebody else once', async () => {
+    const accounts = [{ ...person, id: 'u-2', email: 'lan@example.test', role: 'TENANT', open: true, demo: false }, { ...person, id: 'u-4', open: true, demo: false }];
+    const code = { code: 'ABCD-EFGH-JKMN-PQRS', email: 'lan@example.test', expiresAt: '2027-01-04T00:00:00Z' };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => answer(String(url).endsWith('/reset-code') ? code : { accounts }));
+    const wrapper = mount(AccountPanel, { props: { user: person } });
+    await flushPromises();
+    expect(wrapper.findAll('button').filter((b) => b.text() === 'Forgot the password')).toHaveLength(1); // not for a landlord
+    await wrapper.findAll('button').find((b) => b.text() === 'Forgot the password')!.trigger('click');
+    await flushPromises();
+    expect(new URL(String(fetchMock.mock.calls[1]![0])).pathname).toBe('/v1/accounts/u-2/reset-code');
+    expect(wrapper.get('[data-testid="reset-code"]').text()).toContain('ABCD-EFGH-JKMN-PQRS');
+    await wrapper.findAll('button').find((b) => b.text() === 'Close')!.trigger('click');
+    await wrapper.findAll('button').find((b) => b.text() === 'Yes, close it')!.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="reset-code"]').exists()).toBe(false);
   });
 
   describe('a session', () => {
