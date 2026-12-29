@@ -18,6 +18,9 @@ public class Invitation {
     @Column(nullable = false)
     private String role; // TENANT | ACCOUNTANT
 
+    @Column(name = "organization_id", nullable = false)
+    private UUID organizationId;
+
     @Column(name = "lease_id")
     private UUID leaseId;
 
@@ -38,7 +41,8 @@ public class Invitation {
 
     protected Invitation() {}
 
-    public Invitation(String codeHash, String role, UUID leaseId, String createdBy, Instant expiresAt) {
+    public Invitation(String codeHash, String role, UUID leaseId, UUID organizationId, String createdBy, Instant expiresAt) {
+        this.organizationId = organizationId;
         this.codeHash = codeHash;
         this.role = role;
         this.leaseId = leaseId;
@@ -57,5 +61,6 @@ public class Invitation {
 
     public UUID getId() { return id; }
     public String getRole() { return role; }
+    public UUID getOrganizationId() { return organizationId; }
     public UUID getLeaseId() { return leaseId; }
 }

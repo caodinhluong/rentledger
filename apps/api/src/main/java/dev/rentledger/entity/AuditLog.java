@@ -11,6 +11,9 @@ public class AuditLog {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    @Column(name = "organization_id", nullable = false)
+    private UUID organizationId;
+
     @Column(name = "actor_email", nullable = false)
     private String actorEmail;
 
@@ -30,6 +33,7 @@ public class AuditLog {
     private Instant createdAt = Instant.now();
 
     public UUID getId() { return id; }
+    public void setOrganizationId(UUID organizationId) { this.organizationId = organizationId; }
     public String getActorEmail() { return actorEmail; }
     public void setActorEmail(String actorEmail) { this.actorEmail = actorEmail; }
     public String getAction() { return action; }

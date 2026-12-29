@@ -73,6 +73,10 @@ public class SessionStore {
         jdbc.sql("DELETE FROM user_sessions WHERE user_id = ?").param(userId).update();
     }
 
+    public void endOthers(UUID userId, UUID keep) {
+        jdbc.sql("DELETE FROM user_sessions WHERE user_id = ? AND id <> ?").params(userId, keep).update();
+    }
+
     private void end(UUID id) {
         jdbc.sql("DELETE FROM user_sessions WHERE id = ?").param(id).update();
     }

@@ -3,9 +3,13 @@ package dev.rentledger.service;
 import dev.rentledger.domain.VietQrGenerator;
 import dev.rentledger.entity.*;
 import dev.rentledger.repo.*;
+import dev.rentledger.security.AuthPrincipal;
 import dev.rentledger.security.AuthService;
+import dev.rentledger.security.OrganizationGuard;
 import jakarta.persistence.EntityManager;
 import jakarta.validation.constraints.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,13 +32,18 @@ public class ReconciliationService {
             @Size(max = 50) String bankCode,
             @Positive @Max(1_000_000_000_000L) long amountVnd,
             String memo,
-            /** Where the money arrived. Tells the building of a transfer without a reference code. A hint: whatever it holds is accepted. */
+            /** Where the money arrived. It tells the building of a transfer without a reference code, and which landlord got it. Whatever it holds is accepted. */
             Object accountNo
     ) {
         /** PostgreSQL cannot store NUL, and a transfer must not get lost over its memo. */
         public BankWebhookPayload {
             bankCode = bankCode == null ? null : bankCode.replace("\0", "");
             memo = memo == null ? null : memo.replace("\0", "");
+        }
+
+        String account() {
+            String text = accountNo == null ? "" : accountNo.toString().replace("\0", "").trim();
+            return text.isEmpty() ? null : text.substring(0, Math.min(text.length(), 255));
         }
     }
 
@@ -50,13 +59,17 @@ public class ReconciliationService {
             long remainingDueVnd
     ) {}
 
+    private static final Logger log = LoggerFactory.getLogger(ReconciliationService.class);
+
     private final BankWebhookEventRepository webhookRepo;
     private final InvoiceRepository invoiceRepo;
     private final UnitLeaseRepository leaseRepo;
     private final BuildingRepository buildingRepo;
     private final LeaseLocks locks;
+    private final BankAccounts accounts;
     private final LedgerService ledgerService;
     private final AuthService authService;
+    private final OrganizationGuard guard;
     private final EntityManager entityManager;
 
     public ReconciliationService(
@@ -65,8 +78,10 @@ public class ReconciliationService {
             UnitLeaseRepository leaseRepo,
             BuildingRepository buildingRepo,
             LeaseLocks locks,
+            BankAccounts accounts,
             LedgerService ledgerService,
             AuthService authService,
+            OrganizationGuard guard,
             EntityManager entityManager
     ) {
         this.webhookRepo = webhookRepo;
@@ -74,8 +89,10 @@ public class ReconciliationService {
         this.leaseRepo = leaseRepo;
         this.buildingRepo = buildingRepo;
         this.locks = locks;
+        this.accounts = accounts;
         this.ledgerService = ledgerService;
         this.authService = authService;
+        this.guard = guard;
         this.entityManager = entityManager;
     }
 
@@ -92,6 +109,9 @@ public class ReconciliationService {
         Optional<BankWebhookEvent> existing = webhookRepo.findByExternalTxId(externalTxId);
         if (existing.isPresent()) {
             BankWebhookEvent prev = existing.get();
+            if (prev.getAmountVnd() != payload.amountVnd()) {
+                log.warn("Transfer {} came again with {} VND instead of {}. It counts as the same one", externalTxId, payload.amountVnd(), prev.getAmountVnd());
+            }
             long remaining = 0L;
             String status = prev.getOutcome();
             if (prev.getMatchedInvoiceId() != null) {
@@ -116,8 +136,12 @@ public class ReconciliationService {
 
         // 2. Extract canonical RL... reference from messy bank transfer description
         Optional<String> extractedRef = VietQrGenerator.extractReferenceCode(payload.memo());
-        Optional<LeaseLocks.Locked> locked = extractedRef
-                .flatMap(invoiceRepo::findIdByReferenceCode)
+        String account = payload.account();
+        UUID receiver = receiverOf(account).orElse(null);
+        Optional<UUID> named = extractedRef.flatMap(invoiceRepo::findIdByReferenceCode);
+        UUID creditor = named.flatMap(guard::ownerOfInvoice).orElse(null);
+        Optional<LeaseLocks.Locked> locked = named
+                .filter(id -> mayPay(creditor, receiver, account))
                 .map(locks::invoice)
                 .filter(l -> !"VOIDED".equals(l.invoice().getStatus()));
 
@@ -125,13 +149,19 @@ public class ReconciliationService {
         event.setExternalTxId(externalTxId);
         event.setBankCode(payload.bankCode() != null && !payload.bankCode().isBlank() ? payload.bankCode() : "MB");
         event.setAmountVnd(payload.amountVnd());
+        event.setAccountNo(account);
         event.setRawMemo(payload.memo() != null ? payload.memo() : "");
         event.setExtractedRefCode(extractedRef.orElse(null));
 
         if (locked.isEmpty()) {
             event.setOutcome("UNMATCHED");
             event.setOverpaymentVnd(0L);
-            receivingBuilding(payload.accountNo()).ifPresent(b -> {
+            // To an unknown account, but with a code: its landlord decides. It is in no ledger until then
+            event.setOrganizationId(receiver != null ? receiver : creditor);
+            if (event.getOrganizationId() == null) {
+                log.warn("Transfer {} names no invoice and no account that a landlord here has. Nobody sees it until it is assigned", externalTxId);
+            }
+            receivingBuilding(receiver, account).ifPresent(b -> {
                 event.setBuildingId(b.getId());
                 JournalEntry je = suspenseEntry(event, "TRANSFER_UNMATCHED", "Bank transfer " + externalTxId + " waits for its invoice");
                 je.addLine(LedgerService.ACC_CASH, "Bank Operating Cash", event.getAmountVnd(), 0L);
@@ -153,7 +183,9 @@ public class ReconciliationService {
      * under PESSIMISTIC_WRITE locks on both the webhook event and invoice.
      */
     @Transactional
-    public ReconciliationResult manualMatchUnmatchedWebhook(UUID eventId, UUID invoiceId, String actorEmail) {
+    public ReconciliationResult manualMatchUnmatchedWebhook(UUID eventId, UUID invoiceId, AuthPrincipal actor) {
+        guard.transfer(actor, eventId);
+        guard.invoice(actor, invoiceId);
         BankWebhookEvent event = lockWaiting(eventId);
         LeaseLocks.Locked locked = locks.invoice(invoiceId);
         Invoice invoice = locked.invoice();
@@ -161,9 +193,9 @@ public class ReconciliationService {
             throw new IllegalArgumentException("Cannot match payment to a VOIDED invoice");
         }
 
-        ReconciliationResult res = applyPayment(event, locked, actorEmail);
+        ReconciliationResult res = applyPayment(event, locked, actor.email());
         authService.recordAudit(
-                actorEmail,
+                actor,
                 "webhook.manual_matched",
                 "webhook",
                 event.getExternalTxId(),
@@ -174,15 +206,16 @@ public class ReconciliationService {
 
     /** Money that pays for nothing here: it went back to the sender, or it is private money on the same account. */
     @Transactional
-    public BankWebhookEvent returnUnmatchedTransfer(UUID eventId, String reason, String actorEmail) {
+    public BankWebhookEvent returnUnmatchedTransfer(UUID eventId, String reason, AuthPrincipal actor) {
+        guard.transfer(actor, eventId);
         BankWebhookEvent event = lockWaiting(eventId);
         if (event.getBuildingId() != null) {
             releaseFromSuspense(event, "TRANSFER_RETURNED", "Bank transfer " + event.getExternalTxId() + " taken out: " + reason.trim());
         }
         event.setOutcome("RETURNED");
-        event.setManuallyMatchedBy(actorEmail);
+        event.setManuallyMatchedBy(actor.email());
         event.setMatchedAt(Instant.now());
-        authService.recordAudit(actorEmail, "webhook.returned", "webhook", event.getExternalTxId(),
+        authService.recordAudit(actor, "webhook.returned", "webhook", event.getExternalTxId(),
                 event.getAmountVnd() + " VND: " + reason.trim());
         return webhookRepo.save(event);
     }
@@ -192,7 +225,8 @@ public class ReconciliationService {
      * The invoice may belong to a settled lease. Then its debt is open again, and the deposit is gone already.
      */
     @Transactional
-    public BankWebhookEvent undoMatch(UUID eventId, String reason, String actorEmail) {
+    public BankWebhookEvent undoMatch(UUID eventId, String reason, AuthPrincipal actor) {
+        guard.transfer(actor, eventId);
         BankWebhookEvent event = lock(eventId);
         if (event.getMatchedInvoiceId() == null) {
             throw new IllegalStateException("Transfer " + event.getExternalTxId() + " is not matched (" + event.getOutcome() + ")");
@@ -235,7 +269,7 @@ public class ReconciliationService {
         event.setOverpaymentVnd(0L);
         event.setManuallyMatchedBy(null);
         event.setMatchedAt(null);
-        authService.recordAudit(actorEmail, "webhook.match_undone", "webhook", event.getExternalTxId(),
+        authService.recordAudit(actor, "webhook.match_undone", "webhook", event.getExternalTxId(),
                 event.getAmountVnd() + " VND was matched to " + invoice.getReferenceCode() + ": " + reason.trim());
         return webhookRepo.save(event);
     }
@@ -257,10 +291,24 @@ public class ReconciliationService {
         return event;
     }
 
+    /** Whose money arrived: the landlord with this account. With one landlord on the server it is theirs in any case. */
+    private Optional<UUID> receiverOf(String account) {
+        return Optional.ofNullable(account).flatMap(accounts::receiverAt).or(authService::onlyOrganization);
+    }
+
+    /**
+     * Otherwise a tenant could send the rent to an account of their own that is registered here, with the code of an invoice
+     * of another landlord, and that invoice would be paid. Without an account in the message nobody can tell, and the code decides.
+     */
+    private static boolean mayPay(UUID creditor, UUID receiver, String account) {
+        return receiver == null ? account == null : receiver.equals(creditor);
+    }
+
     /** Without a known account it is the first building. Matching the transfer moves the money if that was wrong. */
-    private Optional<Building> receivingBuilding(Object accountNo) {
-        List<Building> all = buildingRepo.findAllByOrderByCreatedAtAsc();
-        return all.stream().filter(b -> b.getBankAccountNo().equals(String.valueOf(accountNo))).findFirst().or(() -> all.stream().findFirst());
+    private Optional<Building> receivingBuilding(UUID organizationId, String account) {
+        if (organizationId == null) return Optional.empty();
+        List<Building> all = buildingRepo.findByOrganizationIdOrderByCreatedAtAsc(organizationId);
+        return all.stream().filter(b -> b.getBankAccountNo().equalsIgnoreCase(account)).findFirst().or(() -> all.stream().findFirst());
     }
 
     private static JournalEntry suspenseEntry(BankWebhookEvent event, String type, String description) {
@@ -279,8 +327,8 @@ public class ReconciliationService {
         ledgerService.postBalanced(je);
     }
 
-    public List<BankWebhookEvent> listUnmatched() {
-        return webhookRepo.findByOutcomeOrderByReceivedAtDesc("UNMATCHED");
+    public List<BankWebhookEvent> listUnmatched(UUID organizationId) {
+        return webhookRepo.findByOrganizationIdAndOutcomeOrderByReceivedAtDesc(organizationId, "UNMATCHED");
     }
 
     private ReconciliationResult applyPayment(BankWebhookEvent event, LeaseLocks.Locked locked, String manualActorEmail) {
@@ -294,6 +342,7 @@ public class ReconciliationService {
             invoice.addPayment(appliedToInvoice);
             buildingRepo.findById(invoice.getBuildingId()).ifPresent(invoice::refreshQr);
         }
+        event.setOrganizationId(guard.ownerOfInvoice(invoice.getId()).orElseThrow());
         long newRemaining = invoice.getAmountDueVnd();
 
         String outcome;

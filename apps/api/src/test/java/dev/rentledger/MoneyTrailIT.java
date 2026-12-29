@@ -321,7 +321,7 @@ class MoneyTrailIT extends ApiTestSupport {
         house.put("paymentTermDays", 10);
         String path = "/v1/buildings/" + building;
         assertThat(put(path, login("accountant"), house).status()).isEqualTo(403);
-        assertThat(put("/v1/buildings/" + UUID.randomUUID(), landlord, house).status()).isEqualTo(400);
+        assertThat(put("/v1/buildings/" + UUID.randomUUID(), landlord, house).status()).isEqualTo(404);
         Map<String, Object> bad = new HashMap<>(house);
         bad.put("bankBin", "12");
         assertThat(put(path, landlord, bad).status()).isEqualTo(400);

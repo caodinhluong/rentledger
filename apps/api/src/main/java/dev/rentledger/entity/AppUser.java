@@ -23,6 +23,9 @@ public class AppUser {
     @Column(nullable = false)
     private String role = "TENANT"; // TENANT | ACCOUNTANT | LANDLORD
 
+    @Column(name = "organization_id", nullable = false)
+    private UUID organizationId;
+
     @Column(name = "lease_id")
     private UUID leaseId; // All a TENANT can see. Comes from an invitation of the landlord
 
@@ -42,6 +45,8 @@ public class AppUser {
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
     public String getRole() { return role; }
     public void setRole(String role) { this.role = role; }
+    public UUID getOrganizationId() { return organizationId; }
+    public void setOrganizationId(UUID organizationId) { this.organizationId = organizationId; }
     public UUID getLeaseId() { return leaseId; }
     public void setLeaseId(UUID leaseId) { this.leaseId = leaseId; }
     public Instant getCreatedAt() { return createdAt; }

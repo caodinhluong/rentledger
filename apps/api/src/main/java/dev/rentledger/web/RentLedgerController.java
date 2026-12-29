@@ -9,6 +9,7 @@ import dev.rentledger.entity.*;
 import dev.rentledger.repo.*;
 import dev.rentledger.security.AuthInterceptor;
 import dev.rentledger.security.AuthPrincipal;
+import dev.rentledger.security.OrganizationGuard;
 import dev.rentledger.security.RequireRole;
 import dev.rentledger.service.BillingService;
 import dev.rentledger.service.BuildingService;
@@ -53,6 +54,7 @@ public class RentLedgerController {
     private final Validator validator;
     private final RentLedgerProperties props;
     private final ApplicationAvailability availability;
+    private final OrganizationGuard guard;
 
     public RentLedgerController(
             BuildingRepository buildingRepo,
@@ -67,7 +69,8 @@ public class RentLedgerController {
             BuildingService buildingService,
             Validator validator,
             RentLedgerProperties props,
-            ApplicationAvailability availability
+            ApplicationAvailability availability,
+            OrganizationGuard guard
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseRepo = leaseRepo;
@@ -82,6 +85,7 @@ public class RentLedgerController {
         this.validator = validator;
         this.props = props;
         this.availability = availability;
+        this.guard = guard;
     }
 
     private AuthPrincipal principal(HttpServletRequest req) {
@@ -93,7 +97,7 @@ public class RentLedgerController {
         buildingRepo.count(); // fails without the database
         // The first accounts are created after the port is open. Until then nobody can sign in
         boolean ready = availability.getReadinessState() == ReadinessState.ACCEPTING_TRAFFIC;
-        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.4.0", "service", "rentledger-api", "demo", props.isDemo()));
+        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.5.0", "service", "rentledger-api", "demo", props.isDemo()));
     }
 
     @GetMapping("/v1/buildings")
@@ -102,20 +106,20 @@ public class RentLedgerController {
         AuthPrincipal user = principal(request);
         return Map.of("buildings", user.isTenant()
                 ? leaseOf(user).flatMap(l -> buildingRepo.findById(l.getBuildingId())).stream().toList()
-                : buildingRepo.findAllByOrderByCreatedAtAsc());
+                : buildingRepo.findByOrganizationIdOrderByCreatedAtAsc(user.organizationId()));
     }
 
     @PostMapping("/v1/buildings")
     @RequireRole("LANDLORD")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> createBuilding(@Valid @RequestBody BuildingService.BuildingRequest req, HttpServletRequest request) {
-        return Map.of("building", buildingService.create(req, principal(request).email()));
+        return Map.of("building", buildingService.create(req, principal(request)));
     }
 
     @PutMapping("/v1/buildings/{id}")
     @RequireRole("LANDLORD")
     public Map<String, Object> updateBuilding(@PathVariable UUID id, @Valid @RequestBody BuildingService.BuildingRequest req, HttpServletRequest request) {
-        return Map.of("building", buildingService.update(id, req, principal(request).email()));
+        return Map.of("building", buildingService.update(id, req, principal(request)));
     }
 
     private Optional<UnitLease> leaseOf(AuthPrincipal tenant) {
@@ -132,7 +136,7 @@ public class RentLedgerController {
     public ResponseEntity<?> buildingOverview(@PathVariable UUID id, HttpServletRequest request) {
         AuthPrincipal user = principal(request);
         Optional<UnitLease> ownLease = user.isTenant() ? leaseOf(user).filter(l -> l.getBuildingId().equals(id)) : Optional.empty();
-        Optional<Building> building = buildingRepo.findById(id).filter(b -> !user.isTenant() || ownLease.isPresent());
+        Optional<Building> building = buildingRepo.findById(id).filter(b -> user.isTenant() ? ownLease.isPresent() : b.getOrganizationId().equals(user.organizationId()));
         if (building.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Building not found"));
         }
@@ -156,7 +160,7 @@ public class RentLedgerController {
         List<UnitLease> leases = leaseRepo.findByBuildingIdOrderByUnitCodeAsc(id);
         List<Invoice> invoices = invoiceRepo.findByBuildingIdOrderByIssuedAtDesc(id);
         LedgerService.TrialBalance trialBalance = ledgerService.computeTrialBalance(id);
-        List<BankWebhookEvent> unmatched = reconciliationService.listUnmatched();
+        List<BankWebhookEvent> unmatched = reconciliationService.listUnmatched(user.organizationId());
         return ResponseEntity.ok(Map.of(
                 "building", building.get(),
                 "kpi", kpi(leases, invoices, trialBalance.balanced(), unmatched.size()),
@@ -165,7 +169,7 @@ public class RentLedgerController {
                 "trialBalance", trialBalance,
                 "integrity", ledgerService.checkIntegrity(id),
                 "journal", ledgerService.listJournal(id),
-                "webhooks", webhookRepo.findTop30ByOrderByReceivedAtDesc(),
+                "webhooks", webhookRepo.findTop30ByOrganizationIdOrderByReceivedAtDesc(user.organizationId()),
                 "unmatchedWebhooks", unmatched
         ));
     }
@@ -188,90 +192,91 @@ public class RentLedgerController {
     @GetMapping("/v1/invoices/{id}")
     @RequireRole("TENANT")
     public ResponseEntity<?> getInvoice(@PathVariable UUID id, HttpServletRequest request) {
-        Optional<Invoice> inv = invoiceRepo.findById(id);
-        if (inv.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Invoice not found"));
-        }
         AuthPrincipal user = principal(request);
-        if (user.isTenant() && !inv.get().getLeaseId().equals(user.leaseId())) {
+        guard.invoice(user, id);
+        Invoice inv = invoiceRepo.findById(id).orElseThrow();
+        if (user.isTenant() && !inv.getLeaseId().equals(user.leaseId())) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Tenants can only access the invoices of their own lease"));
         }
-        return ResponseEntity.ok(Map.of("invoice", inv.get()));
+        return ResponseEntity.ok(Map.of("invoice", inv));
     }
 
     @PostMapping("/v1/invoices")
     @RequireRole("ACCOUNTANT")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> issueInvoice(@Valid @RequestBody BillingService.IssueInvoiceRequest req, HttpServletRequest request) {
-        return Map.of("invoice", billingService.issueMonthlyInvoice(req, principal(request).email()));
+        return Map.of("invoice", billingService.issueMonthlyInvoice(req, principal(request)));
     }
 
     @PostMapping("/v1/buildings/{id}/batch-bill")
     @RequireRole("LANDLORD")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> batchBill(@PathVariable UUID id, @Valid @RequestBody BillingService.BatchBillRequest req, HttpServletRequest request) {
-        List<Invoice> invoices = billingService.batchIssueInvoices(id, req, principal(request).email());
+        List<Invoice> invoices = billingService.batchIssueInvoices(id, req, principal(request));
         return Map.of("invoices", invoices, "count", invoices.size());
     }
 
     @PostMapping("/v1/invoices/{id}/apply-credit")
     @RequireRole("ACCOUNTANT")
     public Map<String, Object> applyCredit(@PathVariable UUID id, HttpServletRequest request) {
-        return Map.of("invoice", billingService.applyTenantCredit(id, principal(request).email()));
+        return Map.of("invoice", billingService.applyTenantCredit(id, principal(request)));
     }
 
     @PostMapping("/v1/invoices/{id}/apply-late-fee")
     @RequireRole("ACCOUNTANT")
     public Map<String, Object> applyLateFee(@PathVariable UUID id, @Valid @RequestBody(required = false) LateFeeRequest req, HttpServletRequest request) {
-        return Map.of("invoice", billingService.applyLateFee(id, req != null ? req.customFeeVnd() : null, principal(request).email()));
+        return Map.of("invoice", billingService.applyLateFee(id, req != null ? req.customFeeVnd() : null, principal(request)));
     }
 
     @PostMapping("/v1/invoices/{id}/void")
     @RequireRole("LANDLORD")
     public Map<String, Object> voidInvoice(@PathVariable UUID id, @Valid @RequestBody(required = false) VoidInvoiceRequest req, HttpServletRequest request) {
-        return Map.of("invoice", billingService.voidInvoice(id, req != null ? req.reason() : null, principal(request).email()));
+        return Map.of("invoice", billingService.voidInvoice(id, req != null ? req.reason() : null, principal(request)));
     }
 
     @PostMapping("/v1/leases")
     @RequireRole("LANDLORD")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> createLease(@Valid @RequestBody LeaseService.CreateLeaseRequest req, HttpServletRequest request) {
-        return Map.of("lease", leaseService.createLease(req, principal(request).email()));
+        return Map.of("lease", leaseService.createLease(req, principal(request)));
     }
 
     @PutMapping("/v1/leases/{id}")
     @RequireRole("LANDLORD")
     public Map<String, Object> updateLease(@PathVariable UUID id, @Valid @RequestBody LeaseService.UpdateLeaseRequest req, HttpServletRequest request) {
-        return Map.of("lease", leaseService.updateLease(id, req, principal(request).email()));
+        return Map.of("lease", leaseService.updateLease(id, req, principal(request)));
     }
 
     @PostMapping("/v1/leases/{id}/settle-deposit")
     @RequireRole("LANDLORD")
     public LeaseService.DepositSettlementResult settleDeposit(@PathVariable UUID id, @Valid @RequestBody SettleDepositRequest req, HttpServletRequest request) {
-        return leaseService.settleDeposit(id, req.damageFeeVnd(), req.note(), principal(request).email());
+        return leaseService.settleDeposit(id, req.damageFeeVnd(), req.note(), principal(request));
     }
 
     @PostMapping("/v1/leases/{id}/repay-credit")
     @RequireRole("LANDLORD")
     public Map<String, Object> repayCredit(@PathVariable UUID id, @Valid @RequestBody RepayCreditRequest req, HttpServletRequest request) {
-        return Map.of("lease", leaseService.repayCredit(id, req.amountVnd(), req.note(), principal(request).email()));
+        return Map.of("lease", leaseService.repayCredit(id, req.amountVnd(), req.note(), principal(request)));
     }
 
     @GetMapping("/v1/buildings/{id}/trial-balance")
     @RequireRole("ACCOUNTANT")
-    public LedgerService.TrialBalance trialBalance(@PathVariable UUID id) {
+    public LedgerService.TrialBalance trialBalance(@PathVariable UUID id, HttpServletRequest request) {
+        guard.building(principal(request), id);
         return ledgerService.computeTrialBalance(id);
     }
 
     @GetMapping("/v1/buildings/{id}/ledger-integrity")
     @RequireRole("ACCOUNTANT")
-    public LedgerService.LedgerIntegrity ledgerIntegrity(@PathVariable UUID id) {
+    public LedgerService.LedgerIntegrity ledgerIntegrity(@PathVariable UUID id, HttpServletRequest request) {
+        guard.building(principal(request), id);
         return ledgerService.checkIntegrity(id);
     }
 
     @GetMapping("/v1/buildings/{id}/ledger.csv")
     @RequireRole("ACCOUNTANT")
-    public ResponseEntity<String> exportLedgerCsv(@PathVariable UUID id) {
+    public ResponseEntity<String> exportLedgerCsv(@PathVariable UUID id, HttpServletRequest request) {
+        guard.building(principal(request), id);
         List<JournalEntry> journal = ledgerService.listJournal(id);
         LedgerService.TrialBalance tb = ledgerService.computeTrialBalance(id);
         String csv = CsvExportEngine.buildLedgerCsv(journal, tb);
@@ -283,31 +288,32 @@ public class RentLedgerController {
 
     @GetMapping("/v1/webhooks/unmatched")
     @RequireRole("ACCOUNTANT")
-    public Map<String, Object> listUnmatchedWebhooks() {
-        return Map.of("events", reconciliationService.listUnmatched());
+    public Map<String, Object> listUnmatchedWebhooks(HttpServletRequest request) {
+        return Map.of("events", reconciliationService.listUnmatched(principal(request).organizationId()));
     }
 
     @PostMapping("/v1/webhooks/{id}/manual-match")
     @RequireRole("ACCOUNTANT")
     public ReconciliationService.ReconciliationResult manualMatch(@PathVariable UUID id, @Valid @RequestBody ManualMatchRequest req, HttpServletRequest request) {
-        return reconciliationService.manualMatchUnmatchedWebhook(id, req.invoiceId(), principal(request).email());
+        return reconciliationService.manualMatchUnmatchedWebhook(id, req.invoiceId(), principal(request));
     }
 
     @PostMapping("/v1/webhooks/{id}/return")
     @RequireRole("LANDLORD")
     public Map<String, Object> returnTransfer(@PathVariable UUID id, @Valid @RequestBody ReasonRequest req, HttpServletRequest request) {
-        return Map.of("event", reconciliationService.returnUnmatchedTransfer(id, req.reason(), principal(request).email()));
+        return Map.of("event", reconciliationService.returnUnmatchedTransfer(id, req.reason(), principal(request)));
     }
 
     @PostMapping("/v1/webhooks/{id}/undo-match")
     @RequireRole("LANDLORD")
     public Map<String, Object> undoMatch(@PathVariable UUID id, @Valid @RequestBody ReasonRequest req, HttpServletRequest request) {
-        return Map.of("event", reconciliationService.undoMatch(id, req.reason(), principal(request).email()));
+        return Map.of("event", reconciliationService.undoMatch(id, req.reason(), principal(request)));
     }
 
     @GetMapping("/v1/invoices/{id}/transfers")
     @RequireRole("ACCOUNTANT")
-    public Map<String, Object> transfersOfInvoice(@PathVariable UUID id) {
+    public Map<String, Object> transfersOfInvoice(@PathVariable UUID id, HttpServletRequest request) {
+        guard.invoice(principal(request), id);
         return Map.of("events", reconciliationService.transfersOf(id));
     }
 

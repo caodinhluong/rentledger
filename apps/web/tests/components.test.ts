@@ -436,6 +436,13 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     expect(['2027-01', '2027-02', '2028-02', '2027-04', ''].map(daysInMonth)).toEqual([31, 28, 29, 30, 31]);
   });
 
+  it('warns about a transfer to an account that is not known', () => {
+    const queue = (event: Partial<BankWebhookItem>) =>
+      mount(ReconciliationQueue, { props: { unmatched: [{ ...SAMPLE_UNMATCHED, ...event }], invoices: [SAMPLE_INVOICE], userRole: 'LANDLORD' as const } });
+    expect(queue({ accountNo: '999000111', buildingId: null }).get('[data-testid="unknown-account"]').text()).toContain('999000111');
+    expect(queue({ accountNo: '999000111', buildingId: 'b-1' }).find('[data-testid="unknown-account"]').exists()).toBe(false);
+  });
+
   it('ReconciliationQueue manually matches an unmatched bank transfer to an open invoice', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(

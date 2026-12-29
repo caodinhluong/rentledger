@@ -7,8 +7,21 @@ public record AuthPrincipal(
         UUID userId,
         String email,
         String role,
-        UUID leaseId
+        UUID leaseId,
+        UUID organizationId,
+        UUID sessionId
 ) {
+    public static final String SYSTEM = "system";
+
+    /** The application itself, for one landlord. */
+    public static AuthPrincipal system(UUID organizationId) {
+        return new AuthPrincipal(null, SYSTEM, "LANDLORD", null, organizationId, null);
+    }
+
+    public boolean isSystem() {
+        return userId == null;
+    }
+
     public boolean isTenant() {
         return "TENANT".equalsIgnoreCase(role);
     }

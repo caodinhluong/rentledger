@@ -29,7 +29,10 @@ class InputIT extends ApiTestSupport {
         refused("/v1/invoices", staff, good, "daysOccupied", 0, -1, 30, 99);
         refused("/v1/invoices", staff, good, "daysInMonth", 30, 0);
         refused("/v1/invoices", staff, good, "newElecMeter", null, -1, 1e12, "x");
-        refused("/v1/invoices", staff, good, "leaseId", null, "x", UUID.randomUUID().toString());
+        refused("/v1/invoices", staff, good, "leaseId", null, "x");
+        good.put("leaseId", UUID.randomUUID().toString());
+        assertThat(post("/v1/invoices", staff, good).status()).isEqualTo(404);
+        good.put("leaseId", lease);
 
         good.put("daysInMonth", 29);
         good.put("daysOccupied", 29);
@@ -62,14 +65,17 @@ class InputIT extends ApiTestSupport {
         refused("/v1/leases", staff, lease, "occupants", 0, -1, 51);
         refused("/v1/leases", staff, lease, "monthlyRentVnd", 0, -1, 1e15);
         refused("/v1/leases", staff, lease, "securityDepositVnd", -1);
-        refused("/v1/leases", staff, lease, "buildingId", null, UUID.randomUUID().toString());
+        refused("/v1/leases", staff, lease, "buildingId", null, "x");
+        assertThat(post("/v1/leases", staff, leaseRequest(UUID.randomUUID().toString(), unique("L"), 0)).status()).isEqualTo(404);
 
         String id = newLease(staff, unique("L"), 0);
         String invoice = newInvoice(staff, id, "2027-01").get("id").asText();
         refused("/v1/invoices/" + invoice + "/apply-late-fee", staff, Map.of(), "customFeeVnd", 0, -1);
         refused("/v1/leases/" + id + "/repay-credit", staff, Map.of("amountVnd", 1), "amountVnd", null, 0, -1, 1e15);
         refused("/v1/leases/" + id + "/repay-credit", staff, Map.of("amountVnd", 1), "note", "x".repeat(501));
-        refused("/v1/webhooks/" + UUID.randomUUID() + "/return", staff, Map.of("reason", "x"), "reason", null, "", "x", "x".repeat(501));
+        String nothing = "/v1/webhooks/" + UUID.randomUUID() + "/return";
+        refused(nothing, staff, Map.of("reason", "x"), "reason", null, "", "x".repeat(501));
+        assertThat(post(nothing, staff, Map.of("reason", "x")).status()).isEqualTo(404);
         refused("/v1/invoices/" + invoice + "/void", staff, Map.of(), "reason", "x".repeat(501));
         refused("/v1/leases/" + id + "/settle-deposit", staff, Map.of("damageFeeVnd", 0), "damageFeeVnd", -1, 1e15);
         refused("/v1/leases/" + id + "/settle-deposit", staff, Map.of("damageFeeVnd", 0), "note", "x".repeat(501));

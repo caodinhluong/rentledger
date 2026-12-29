@@ -1,5 +1,6 @@
 package dev.rentledger.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.UUID;
@@ -14,6 +15,11 @@ public class Building {
     /** Goes out with the building and comes back with a change, so that an old form does not undo a newer one. */
     @Version
     private long version;
+
+    /** The landlord with their people. Never changes. */
+    @JsonIgnore
+    @Column(name = "organization_id", nullable = false, updatable = false)
+    private UUID organizationId;
 
     @Column(nullable = false)
     private String name;
@@ -54,6 +60,8 @@ public class Building {
 
     public UUID getId() { return id; }
     public long getVersion() { return version; }
+    public UUID getOrganizationId() { return organizationId; }
+    public void setOrganizationId(UUID organizationId) { this.organizationId = organizationId; }
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
     public String getAddress() { return address; }

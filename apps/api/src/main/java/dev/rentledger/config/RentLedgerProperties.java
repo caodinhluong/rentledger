@@ -27,6 +27,9 @@ public record RentLedgerProperties(
         if (!"true".equalsIgnoreCase(demo) && !"false".equalsIgnoreCase(demo)) {
             throw new IllegalStateException("RENTLEDGER_DEMO must be true or false");
         }
+        if (Boolean.parseBoolean(demo) && adminEmail != null && !adminEmail.isBlank()) {
+            throw new IllegalStateException("RENTLEDGER_ADMIN_EMAIL is for real use. Set RENTLEDGER_DEMO to false, or leave the address empty");
+        }
     }
 
     /** @ConditionalOnProperty compares text. A demo that is "1" would be on here and off there. */

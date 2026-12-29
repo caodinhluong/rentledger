@@ -130,6 +130,9 @@ async function handleReturn(ev: BankWebhookItem) {
           <div class="text-[10px] text-slate-500">
             Received: {{ new Date(ev.receivedAt).toLocaleString() }}
           </div>
+          <p v-if="ev.accountNo && !ev.buildingId" data-testid="unknown-account" class="max-w-md text-[11px] text-amber-200">
+            It arrived at account {{ ev.accountNo }}, which belonged to none of your buildings then. Look for it on your bank statement before you match it.
+          </p>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">

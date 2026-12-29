@@ -90,7 +90,7 @@ async function handleSubmit() {
               <div class="flex items-center gap-2">
                 <span class="text-lg font-bold text-white">RentLedger</span>
                 <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                  v2.4
+                  v2.5
                 </span>
               </div>
               <p class="text-[11px] text-slate-400">

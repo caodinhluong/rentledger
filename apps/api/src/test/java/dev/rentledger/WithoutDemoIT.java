@@ -3,6 +3,9 @@ package dev.rentledger;
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.rentledger.config.AdminBootstrap;
 import dev.rentledger.security.AuthCrypto;
+import dev.rentledger.security.AuthService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +18,7 @@ import org.springframework.test.context.TestPropertySource;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -30,7 +34,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ExtendWith(OutputCaptureExtension.class)
 class WithoutDemoIT extends ApiTestSupport {
 
+    private static final String DEMO = "landlord@rentledger.dev";
+
     @Autowired AdminBootstrap bootstrap;
+    @Autowired AuthService auth;
     @Autowired ApplicationContext context;
 
     @Test
@@ -45,6 +52,17 @@ class WithoutDemoIT extends ApiTestSupport {
         assertThat(post("/v1/auth/reset-password", null, body).status()).isEqualTo(400);
     }
 
+    /** The other tests, on the same database, expect that there is one landlord. */
+    @BeforeEach
+    void comeBack() {
+        jdbc.update("UPDATE app_users SET closed_at = NULL WHERE email = 'owner@example.test'");
+    }
+
+    @AfterEach
+    void leave() {
+        jdbc.update("UPDATE app_users SET closed_at = now() WHERE email = 'owner@example.test'");
+    }
+
     @Test
     void healthWaitsForTheFirstAccounts() {
         AvailabilityChangeEvent.publish(context, ReadinessState.REFUSING_TRAFFIC);
@@ -53,15 +71,59 @@ class WithoutDemoIT extends ApiTestSupport {
         assertThat(get("/health", null).status()).isEqualTo(200);
     }
 
+    private void demoLandlordExists() {
+        jdbc.update("""
+                WITH o AS (INSERT INTO organizations (id) VALUES (gen_random_uuid()) RETURNING id)
+                INSERT INTO app_users (id, created_at, email, name, role, password_hash, organization_id)
+                SELECT gen_random_uuid(), now(), ?, 'Demo', 'LANDLORD', ?, id FROM o ON CONFLICT DO NOTHING""",
+                DEMO, AuthCrypto.hashPassword("rentledger123"));
+    }
+
     @Test
     void demoAccountsDocumentationAndSimulatedMoneyAreGone() {
         assertThat(get("/health", null).body().get("demo").asBoolean()).isFalse();
-        jdbc.update("INSERT INTO app_users (id, created_at, email, name, role, password_hash) VALUES (gen_random_uuid(), now(), ?, 'Demo', 'LANDLORD', ?) ON CONFLICT DO NOTHING",
-                "landlord@rentledger.dev", AuthCrypto.hashPassword("rentledger123"));
-        assertThat(signIn("landlord@rentledger.dev", "rentledger123").status()).isEqualTo(401);
+        demoLandlordExists();
+        assertThat(signIn(DEMO, "rentledger123").status()).isEqualTo(401);
         String owner = signIn("owner@example.test", "a password for this test").body().get("accessToken").asText();
         assertThat(post("/v1/webhooks/simulate", owner, Map.of("externalTxId", "x", "amountVnd", 1000)).status()).isEqualTo(404);
         assertThat(get("/openapi.json", null).status()).isEqualTo(404);
+    }
+
+    /** During a demo everybody can sign in as landlord and invite themselves. */
+    @Test
+    void onlyIfNobodyCanSignInANewLandlordTakesOverWhatIsThere() {
+        String next = unique("next").toLowerCase() + "@example.test";
+        String later = unique("next").toLowerCase() + "@example.test";
+        String stranger = unique("s").toLowerCase() + "@example.test";
+        String password = "a password for this test";
+        String organization = "SELECT organization_id FROM app_users WHERE email = ?";
+        demoLandlordExists();
+        UUID demo = jdbc.queryForObject(organization, UUID.class, DEMO);
+        UUID oldest = jdbc.queryForObject("SELECT id FROM organizations ORDER BY created_at, id LIMIT 1", UUID.class);
+        try {
+            String owner = signIn("owner@example.test", password).body().get("accessToken").asText();
+            assertThat(jdbc.queryForObject(organization, UUID.class, "owner@example.test")).isEqualTo(oldest);
+            String token = register(stranger, password, invite(owner, "ACCOUNTANT", null)).body().get("accessToken").asText();
+            String open = invite(owner, "ACCOUNTANT", null);
+            jdbc.update("UPDATE app_users SET organization_id = ? WHERE email = ?", oldest, DEMO);
+
+            auth.createLandlord(next, password);
+            assertThat(jdbc.queryForObject(organization, UUID.class, next)).isNotEqualTo(oldest);
+            assertThat(get("/v1/auth/me", token).status()).as("somebody else came").isEqualTo(200);
+
+            leave();
+            jdbc.update("UPDATE app_users SET closed_at = now() WHERE email = ?", next);
+            auth.createLandlord(later, password);
+            assertThat(jdbc.queryForObject(organization, UUID.class, later)).isEqualTo(oldest);
+            assertThat(get("/v1/auth/me", token).status()).as("whoever came during the demo").isEqualTo(401);
+            assertThat(signIn(stranger, password).status()).isEqualTo(401);
+            assertThat(register(unique("s").toLowerCase() + "@example.test", password, open).status()).as("an invitation of the demo").isEqualTo(400);
+            String landlord = signIn(later, password).body().get("accessToken").asText();
+            assertThat(get("/v1/audit-logs", landlord).body().get("logs").findValuesAsText("resourceId")).contains(stranger);
+        } finally {
+            jdbc.update("UPDATE app_users SET closed_at = now() WHERE email IN (?, ?)", next, later);
+            jdbc.update("UPDATE app_users SET organization_id = ? WHERE email = ?", demo, DEMO);
+        }
     }
 
     @Test
@@ -80,10 +142,9 @@ class WithoutDemoIT extends ApiTestSupport {
         // A transfer from before the first building is in no ledger yet. Matching it books it
         String tx = unique("EARLY");
         jdbc.update("""
-                INSERT INTO bank_webhook_events (id, external_tx_id, bank_code, amount_vnd, raw_memo, outcome, overpayment_vnd, received_at)
-                VALUES (gen_random_uuid(), ?, 'MB', 1000000, 'tien phong', 'UNMATCHED', 0, now())""", tx);
-        Map<String, Object> lease = leaseRequest(unique("E"), 0);
-        lease.put("buildingId", id);
+                INSERT INTO bank_webhook_events (id, external_tx_id, bank_code, amount_vnd, raw_memo, outcome, overpayment_vnd, received_at, organization_id)
+                SELECT gen_random_uuid(), ?, 'MB', 1000000, 'tien phong', 'UNMATCHED', 0, now(), organization_id FROM buildings WHERE id = ?::uuid""", tx, id);
+        Map<String, Object> lease = leaseRequest(id, unique("E"), 0);
         String leaseId = post("/v1/leases", owner, lease).body().get("lease").get("id").asText();
         String invoice = newInvoice(owner, leaseId, "2027-01").get("id").asText();
         String event = jdbc.queryForObject("SELECT id::text FROM bank_webhook_events WHERE external_tx_id = ?", String.class, tx);

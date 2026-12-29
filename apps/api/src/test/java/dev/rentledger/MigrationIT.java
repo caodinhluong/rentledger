@@ -1,5 +1,6 @@
 package dev.rentledger;
 
+import dev.rentledger.config.RentLedgerProperties;
 import dev.rentledger.domain.VietQrGenerator;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
@@ -44,6 +45,7 @@ class MigrationIT {
         jdbc.execute("""
             INSERT INTO buildings VALUES (md5('b')::uuid, 'A', 'N', '1', '970422', 'MB', now(), 3800, 'House', 150000, true, 25000);
             INSERT INTO app_users VALUES (gen_random_uuid(), now(), 'claims@example.test', 'X', 'hash', 'TENANT', 'P1');
+            INSERT INTO audit_logs VALUES (gen_random_uuid(), 'x', 'claims@example.test', now(), '', 'x', 'x');
             """);
         lease("l1", "P1", true);
         invoice("i1", "l1", "2026-11", "UNPAID", 0);
@@ -69,8 +71,12 @@ class MigrationIT {
               0, 0, ?, 100, 0, ?, 'T', 100, 'P1', 'qr', null, null, 0, 0)""", id, period, lease, paid, "REF-" + id, status);
     }
 
+    private Flyway flyway() {
+        return Flyway.configure().dataSource(source).schemas(schema).baselineOnMigrate(true).baselineVersion("1").load();
+    }
+
     private void upgrade() {
-        Flyway.configure().dataSource(source).schemas(schema).baselineOnMigrate(true).baselineVersion("1").load().migrate();
+        flyway().migrate();
     }
 
     @Test
@@ -85,6 +91,15 @@ class MigrationIT {
             SELECT l.account_code || ' ' || l.debit_vnd || ' ' || l.credit_vnd FROM journal_lines l
             JOIN journal_entries e ON e.id = l.entry_id JOIN bank_webhook_events t ON t.external_tx_id = e.external_ref AND t.building_id = e.building_id
             ORDER BY 1""", String.class)).containsExactly("1100 5 0", "2190 0 5");
+    }
+
+    @Test
+    void everythingThatWasThereBelongsToOneLandlord() {
+        upgrade();
+        assertThat(jdbc.queryForList("""
+            SELECT organization_id FROM app_users UNION SELECT organization_id FROM buildings
+            UNION SELECT organization_id FROM audit_logs UNION SELECT organization_id FROM bank_webhook_events""", UUID.class))
+                .containsExactlyElementsOf(jdbc.queryForList("SELECT id FROM organizations", UUID.class)).hasSize(1);
     }
 
     @Test
@@ -139,5 +154,26 @@ class MigrationIT {
         jdbc.execute("UPDATE invoices SET status = 'VOIDED' WHERE reference_code = 'REF-i6'");
         jdbc.execute("UPDATE invoices SET paid_amount_vnd = 100 WHERE reference_code = 'REF-i7'");
         upgrade();
+    }
+
+    /** Everybody could sign in there with the public password. Nothing may change, so that the release before still runs. */
+    @Test
+    void aDemoDoesNotEvenMigrateWhereARealLandlordIs() {
+        jdbc.execute("INSERT INTO app_users VALUES (gen_random_uuid(), now(), 'landlord@rentledger.dev', 'X', 'hash', 'LANDLORD', null)");
+        jdbc.execute("INSERT INTO app_users VALUES (gen_random_uuid(), now(), 'real@example.test', 'X', 'hash', 'LANDLORD', null)");
+        assertThatThrownBy(() -> start("true")).hasMessageContaining("A real landlord has an account here");
+        assertThat(jdbc.queryForObject("SELECT to_regclass('invitations') IS NULL AND to_regclass('flyway_schema_history') IS NULL", Boolean.class)).isTrue();
+        start("false");
+        assertThatThrownBy(() -> start("true")).hasMessageContaining("A real landlord has an account here");
+        jdbc.execute("UPDATE app_users SET closed_at = now() WHERE email = 'real@example.test'");
+        start("true");
+        jdbc.execute("DROP SCHEMA " + schema + " CASCADE");
+        jdbc.execute("CREATE SCHEMA " + schema);
+        start("true");
+    }
+
+    private void start(String demo) {
+        String secret = "0123456789abcdef0123456789abcdef";
+        new RentLedgerApplication().migrateAfterSettingsAreChecked(new RentLedgerProperties(secret, secret, demo, "", "", "")).migrate(flyway());
     }
 }

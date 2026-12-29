@@ -32,7 +32,7 @@ public class DemoController {
             @RequestAttribute(AuthInterceptor.ATTR_PRINCIPAL) AuthPrincipal user
     ) {
         ReconciliationService.ReconciliationResult result = reconciliationService.reconcileBankTransfer(payload);
-        authService.recordAudit(user.email(), "webhook.simulated", "webhook", result.externalTxId(),
+        authService.recordAudit(user, "webhook.simulated", "webhook", result.externalTxId(),
                 payload.amountVnd() + " VND, " + result.outcome());
         return result;
     }

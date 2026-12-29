@@ -5,10 +5,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-/** Creates the first landlord, who invites everybody else, and lets a landlord back in who forgot the password. */
+/** Creates a landlord, who invites everybody else, and lets a landlord back in who forgot the password. */
 @Component
+@Order(Ordered.HIGHEST_PRECEDENCE)
 public class AdminBootstrap implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(AdminBootstrap.class);
@@ -24,7 +27,7 @@ public class AdminBootstrap implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         if (props.adminEmail() != null && !props.adminEmail().isBlank()
-                && authService.createFirstLandlord(props.adminEmail(), props.adminPassword())) {
+                && authService.createLandlord(props.adminEmail(), props.adminPassword())) {
             log.info("Created the landlord account from RENTLEDGER_ADMIN_EMAIL");
         }
         if (props.resetCodeFor() != null && !props.resetCodeFor().isBlank()) {

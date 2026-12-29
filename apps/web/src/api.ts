@@ -229,6 +229,10 @@ export interface BankWebhookItem {
   bankCode: string;
   amountVnd: number;
   rawMemo: string;
+  /** Where it arrived, if the bank said so. */
+  accountNo?: string | null;
+  /** Without a building it is in no ledger yet. */
+  buildingId?: string | null;
   extractedRefCode: string | null;
   outcome: string;
   overpaymentVnd: number;

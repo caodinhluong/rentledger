@@ -89,8 +89,8 @@ public class AuthController {
 
     @GetMapping("/v1/accounts")
     @RequireRole("LANDLORD")
-    public Map<String, Object> accounts() {
-        return Map.of("accounts", authService.accounts());
+    public Map<String, Object> accounts(HttpServletRequest request) {
+        return Map.of("accounts", authService.accounts(principal(request).organizationId()));
     }
 
     @PostMapping("/v1/accounts/{id}/close")
@@ -114,19 +114,19 @@ public class AuthController {
     @PostMapping("/v1/auth/redeem")
     @RequireRole("TENANT")
     public Map<String, Object> redeem(@Valid @RequestBody RedeemRequest req, HttpServletRequest request) {
-        return Map.of("user", authService.redeem(principal(request).userId(), req.inviteCode()));
+        return Map.of("user", authService.redeem(principal(request), req.inviteCode()));
     }
 
     @PostMapping("/v1/invitations")
     @RequireRole("LANDLORD")
     @ResponseStatus(HttpStatus.CREATED)
     public AuthService.NewInvitation invite(@Valid @RequestBody InviteRequest req, HttpServletRequest request) {
-        return authService.invite(req.role(), req.leaseId(), principal(request).email());
+        return authService.invite(req.role(), req.leaseId(), principal(request));
     }
 
     @GetMapping("/v1/audit-logs")
     @RequireRole("ACCOUNTANT")
-    public Map<String, Object> auditLogs() {
-        return Map.of("logs", authService.recentAuditLogs());
+    public Map<String, Object> auditLogs(HttpServletRequest request) {
+        return Map.of("logs", authService.recentAuditLogs(principal(request).organizationId()));
     }
 }

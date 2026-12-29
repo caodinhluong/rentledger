@@ -105,7 +105,7 @@
 **Context:** Hibernate created the tables, with one foreign key and no other rule. "Immutable" was a habit. The trial balance only proves that each entry is balanced, not that the entries match the invoices.
 
 **Decision:**
-- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, `V6` the reset codes of ADR-16, and Hibernate only validates.
+- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, `V6` the reset codes of ADR-16, `V7` the landlords and bank accounts of ADR-18, and Hibernate only validates.
 - Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on entries, lines and the audit trail, entries whose debits and credits differ when the transaction ends, and lines added to an entry later. The application still connects as owner of the tables, so this stops mistakes, not somebody who has the database password.
 - Partial unique indexes allow one active lease per unit and one monthly invoice per lease and month, also when two requests arrive at once.
 - `GET /v1/buildings/{id}/ledger-integrity` compares `1200` with what invoices still ask for, `2100` with tenant credit, `2190` with the transfers that wait and `2200` with deposits, in one statement. The web app shows the result next to the trial balance.
@@ -202,3 +202,25 @@
 - The form carries the version of the lease. A payment or a bill in between raises it too, so the form is refused more often than strictly needed. Merging field by field could put an old meter reading back.
 - Voiding the last bill takes the meters back. If somebody changed the meters after that bill, voiding is refused with the readings to restore, because the next bill would start from a reading that nobody meant.
 - The unit code stays, because invoices and their references carry it.
+
+---
+
+## ADR-18: Several Landlords on One Server
+
+**Context:** Nothing said whose a building was. Every accountant and landlord saw every building, every waiting transfer and the whole audit trail. A second landlord needed a second installation.
+
+**Decision:**
+- An `organization` is a landlord with their buildings and people. Users, buildings, invitations, audit records and transfers carry it. Leases, invoices and journal entries follow from their building.
+- `OrganizationGuard` checks every id that comes from outside, in the path and in the body, and answers `404` as if it did not exist. It reads only the owner and runs before the locks, because loading a lease or an invoice there would bring back the problem of ADR-08. A test calls every endpoint that the application really serves with the ids of somebody else, so a new one without the check fails.
+- **The account that received the money decides whose transfer it is,** and the code only within that landlord. Otherwise a tenant with an account of their own on this server could send the rent there with the code of another landlord, and that invoice would be paid.
+- An unknown account with a valid code is not paid and not lost: it waits in the queue of that landlord with a warning, and in no ledger until somebody matches it.
+- `bank_accounts` keeps every account that a building has or had, and the primary key decides between two landlords who enter the same one. An account stays with its landlord after a change, because tenants go on paying to it. A transfer holds a shared lock on its account until it is stored, so that a landlord who enters the account at that moment still finds it. Nobody proves that an account is theirs: whoever runs the server knows the landlords and can hand one over.
+- Everybody knows the passwords of the demo. The API therefore refuses to start as a demo where a real landlord has an account. It checks that before the migration, so that the release before still runs on the database. A landlord who takes over the data of a demo finds every other account there closed and every invitation expired, because anybody could have made them. Separating the two inside one server left too many shared things: transfer ids, account numbers and email addresses.
+- A tenant who moves takes the account along. Open reset codes and all other sessions end, because the landlord before may have made them.
+
+**Accepted:**
+- With several landlords, a transfer without a code to an account that nobody has is shown to nobody, also if only one of them has a building. The money may be for the other one.
+- Entering an account that is taken, or registering an address that is taken, tells that somebody here has it.
+- The webhook does not name the bank of the receiving account, so two landlords cannot have the same number at two banks.
+- The application checks, not the database. Row-level security would be a second layer, if one server ever holds landlords who do not know its owner.
+- There is one webhook secret for the server. Landlords who connect their own bank need one each.

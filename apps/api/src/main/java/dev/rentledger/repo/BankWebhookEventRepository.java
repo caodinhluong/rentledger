@@ -13,9 +13,9 @@ import java.util.UUID;
 public interface BankWebhookEventRepository extends JpaRepository<BankWebhookEvent, UUID> {
     Optional<BankWebhookEvent> findByExternalTxId(String externalTxId);
 
-    List<BankWebhookEvent> findTop30ByOrderByReceivedAtDesc();
+    List<BankWebhookEvent> findTop30ByOrganizationIdOrderByReceivedAtDesc(UUID organizationId);
 
-    List<BankWebhookEvent> findByOutcomeOrderByReceivedAtDesc(String outcome);
+    List<BankWebhookEvent> findByOrganizationIdAndOutcomeOrderByReceivedAtDesc(UUID organizationId, String outcome);
 
     List<BankWebhookEvent> findByMatchedInvoiceIdOrderByReceivedAtDesc(UUID invoiceId);
 
