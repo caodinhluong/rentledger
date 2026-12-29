@@ -1,4 +1,4 @@
-# RentLedger v2.4
+# RentLedger v2.5
 
 **FinTech Apartment Billing, 8-Account Double-Entry Accounting & VietQR Auto-Reconciliation Engine — Java 21 + Spring Boot 3.4 + PostgreSQL 16 + Vue 3 / Pinia.**
 
@@ -8,7 +8,7 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
 
 ## Key Engineering Highlights
 
-- **Roles & Invitations (`PBKDF2WithHmacSHA256` + HS256 JWT):** Role hierarchy `TENANT < ACCOUNTANT < LANDLORD`. Nobody registers without an invitation: the landlord creates a code that works once, for seven days, for one lease or for an accountant. A tenant sees **only that lease** and its invoices, not those of earlier tenants of the same unit.
+- **Roles & Invitations (`PBKDF2WithHmacSHA256` + HS256 JWT):** Role hierarchy `TENANT < ACCOUNTANT < LANDLORD`. Nobody registers without an invitation: the landlord creates a code that works once, for seven days, for one lease or for an accountant. A tenant sees **only that lease** and its invoices, not those of earlier tenants of the same unit. Several landlords can share one server, and each sees only their own buildings, people, transfers and audit trail (ADR-18).
 - **Sessions That End (`SessionStore.java`, `SignInLimiter.java`):** Every request checks its session in the database, so signing out, a new password or an account that the landlord closes counts at once. Refresh tokens work once, and a copied one ends the session. Ten wrong passwords per account and address block sign-in for 15 minutes (ADR-14).
 - **8-Account Immutable Double-Entry General Ledger (`LedgerService.java`):** Enforces `SUM(Debits) == SUM(Credits)` on every transaction across `1100 Bank Cash`, `1200 Accounts Receivable`, `2100 Tenant Advance Credit`, `2190 Unidentified Transfers`, `2200 Security Deposit Liability`, `4100 Rental Revenue`, `4200 Utility & Service Revenue`, and `4300 Late Fee & Damage Recovery Revenue`, with live Trial Balance verification and RFC-4180 CSV General Ledger export. PostgreSQL refuses unbalanced entries and changes of posted ones, and an **integrity check** compares the ledger with the open invoices, tenant credit, waiting transfers and deposits.
 - **Advisory-Lock + Pessimistic-Write Bank Reconciliation (`ReconciliationService.java`):** Verifies constant-time **HMAC-SHA256** (`X-RentLedger-Signature`), acquires `pg_advisory_xact_lock(hashtext(externalTxId))` to serialize simultaneous duplicate replays cleanly without 500 errors, locks `UnitLease` and then `Invoice` with `PESSIMISTIC_WRITE` (the same order everywhere, see ADR-08), regenerates VietQR after partial payments, credits overpayments to Account `2100`, and routes missing-memo transfers to the **Manual Reconciliation Queue**. That money is in the ledger from the first moment, on Account `2190` (ADR-11). A wrong match can be undone, also an automatic one (ADR-15).
@@ -32,7 +32,7 @@ flowchart LR
     API -->|"CSV GL Export & Audit Trail"| GL["Trial Balance & General Ledger"]
 ```
 
-FinTech Architectural Decision Records (ADR-01 → ADR-17) live in [docs/architecture.md](docs/architecture.md).
+FinTech Architectural Decision Records (ADR-01 → ADR-18) live in [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -54,31 +54,66 @@ make up
 
 Set `DEMO=false`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` (12 characters or more) in `.env` before the first start. The landlord signs in, sets up the building, adds the leases and sends every tenant an invitation code. In this mode the demo accounts cannot sign in, not even in a database that was a demo before, and simulated transfers and `/docs` do not exist.
 
+Better start with an empty database than with that of a demo. If you keep it, every other account there is closed and open invitations expire, because anybody could have made them. Let in whom you know under **Account**. A real transfer with the id of a simulated one counts as a repetition.
+
 Limits to know about:
 
-- **One landlord per installation.** Every accountant and landlord sees every building.
+- **One account belongs to one landlord.** An accountant who works for two of them needs two email addresses, and somebody whose account was closed needs another address for the next landlord, or has to be let in again by the old one. A building with two owners has one landlord account.
+- A tenant who moves to another landlord on the same server keeps the account with a new invitation code. They should change the password if the landlord before ever made a reset code for them.
 - **The webhook has a format of its own** (`externalTxId`, `bankCode`, `amountVnd`, `memo`, optional `accountNo`, signed with `X-RentLedger-Signature`). No bank or SePay sends it, so an adapter is needed in between.
 - **RentLedger books money and never sends it.** Pay a tenant back in your banking app, then record it here.
 - After a change of the bank account, a tenant who saved an older QR picture still pays to the old account.
 - The rates of the late fee are the same for every building. Only the days to pay can be set. Check that your contracts agree to them.
-- With several buildings, a transfer without a code counts for the building with that `accountNo`, or else for the oldest one, until somebody matches it.
+- With several buildings, a transfer without a code counts for the building with that `accountNo`, or else for the oldest one of the landlord, until somebody matches it.
 - Put HTTPS in front before anybody signs in over a network. Behind a reverse proxy also set `TRUSTED_PROXY` in `.env` to its address, and close `API_PORT` to everybody else. Otherwise the sign-in limit takes all people for one address.
 - **RentLedger sends no email.** Somebody who forgot the password asks the landlord for a reset code (tab Account) and enters it under "Forgot the password?".
 - A landlord who forgot the password puts the address into `RESET_CODE_FOR` in `.env`, runs `docker compose up -d`, and finds a code with `docker compose logs api | grep "Reset code"`. Every start writes a new one, so empty the setting afterwards.
 - The unit code of a lease cannot be changed. When a meter is replaced, bill what the old one still showed yourself: the next invoice starts at the new one.
 - A match cannot be undone after its surplus was used as credit or paid back.
 
+### Several landlords on one server
+
+Put the address of the next landlord into `ADMIN_EMAIL` with a new `ADMIN_PASSWORD`, run `docker compose up -d`, and hand the password over. They change it under **Account** and start with an empty server of their own. The others stay as they are. Only if no landlord can sign in any more, as after a demo, the new one takes over the oldest data that is there.
+
+Whoever runs the server connects the banks and keeps `WEBHOOK_HMAC_SECRET`. A landlord who knows it could book money for the others. With several landlords:
+
+- **Send `accountNo`, the account that received the money.** It decides whose transfer it is. Without it only the code in the message counts, and a tenant could pay the rent to somebody else.
+- An account belongs to the first landlord who enters it, also after they changed to another one. Nobody else can enter it then.
+- A transfer to an unknown account waits in the queue of the landlord whose code it has. Without a code nobody sees it, and the log says `names no invoice and no account`. It appears as soon as a landlord enters that account. To give it to somebody by hand:
+
+```sql
+UPDATE bank_webhook_events SET organization_id = (SELECT organization_id FROM app_users WHERE email = '...')
+WHERE external_tx_id = '...' AND organization_id IS NULL;
+```
+
+If a landlord entered the account of another one by mistake, they correct it under **Building** and take the transfers that arrived there out of their queue with **Not for an invoice**. Then hand the account and those transfers to the right one, who finds them in the queue:
+
+```sql
+UPDATE bank_accounts SET organization_id = (SELECT organization_id FROM app_users WHERE email = '...') WHERE account_no = upper('...');
+UPDATE bank_webhook_events SET outcome = 'UNMATCHED', building_id = NULL, manually_matched_by = NULL, matched_at = NULL,
+  organization_id = (SELECT organization_id FROM app_users WHERE email = '...')
+WHERE upper(account_no) = upper('...') AND outcome = 'RETURNED';
+```
+
+### Upgrading from 2.4
+
+Back up the database and start 2.5. Everybody stays signed in, and everything that is there belongs to one landlord. Three things are different:
+
+- The API does not start with `DEMO=true` if a real landlord has an account in that database, or if `ADMIN_EMAIL` is set. Everybody knows the passwords of the demo accounts. Set `DEMO=false`. The database is unchanged until then.
+- A new address in `ADMIN_EMAIL` is another landlord with data of their own. Before, it was a second one for the same buildings.
+- API clients: an id that does not exist answers `404`, where some requests answered `400` or an empty list.
+
 ### Upgrading from 2.3
 
-Back up the database and start 2.4. Everybody stays signed in. `/health` answers `503` until the first accounts exist.
+Back up the database and start 2.5. Everybody stays signed in. `/health` answers `503` until the first accounts exist. The points under "Upgrading from 2.4" apply as well.
 
 ### Upgrading from 2.2
 
-Back up the database and start 2.4. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
+Back up the database and start 2.5. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
 
 ### Upgrading from 2.1
 
-Back up the database and start 2.4. Two things look different afterwards:
+Back up the database and start 2.5. Two things look different afterwards:
 
 - Transfers that wait in the queue appear in the ledger, on Accounts `1100` and `2190`. Take those that are not rent out with a reason.
 - Every invoice gets a due date, five days after it was issued. Open ones that are older count as overdue at once, but a fee is only charged when somebody presses the button. Set your own number of days under **Building**.
@@ -88,10 +123,10 @@ Back up the database and start 2.4. Two things look different afterwards:
 ### Upgrading from 2.0
 
 1. Back up the database, and set both secrets in `.env`. The published ones are refused, and new ones sign everybody out.
-2. Start 2.4. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
+2. Start 2.5. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
 3. Damage beyond a deposit gets the invoice that 2.0 did not create. If the header still says that the ledger differs from the invoices, payments were lost in 2.0: compare with your bank statement.
 4. Open invoices of units with more than 8 letters and digits keep a code that transfers are not recognised by. Match those by hand.
-5. Tenants chose their unit themselves in 2.0, so their accounts have no lease after the upgrade. Send each of them a new invitation code, which they enter after signing in.
+5. Tenants chose their unit themselves in 2.0, so their accounts are closed and have no lease after the upgrade. Let in those you know under **Account** and send each of them a new invitation code, which they enter after signing in.
 6. The points under "Upgrading from 2.1" apply as well.
 
 ### Demo accounts (`DEMO=true`)
@@ -110,9 +145,9 @@ Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` sec
 
 | Layer | Scope | Command | Tests |
 |---|---|---|---|
-| **1: Unit** | Billing, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 15 |
-| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form and changes, reset codes, manual match and undo, repayments, settlement (Vitest) | `make test-web` | 22 |
-| **3: Integration** | Access, sessions, sign-in limit, reset codes, input, ledger rules of the database, late fees, undo, lease changes, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 61 |
+| **1: Unit** | Billing, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 16 |
+| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form and changes, reset codes, manual match and undo, repayments, settlement (Vitest) | `make test-web` | 23 |
+| **3: Integration** | Access, separation of landlords on every endpoint, sessions, sign-in limit, reset codes, input, ledger rules of the database, late fees, undo, lease changes, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 76 |
 | **4: Stress** | 20 replays of one transfer, 12 partial payments at once | in `make test-java-all` | 2 |
 | **5: Browser** | Docker images + Chromium, from the demo tenant to an account that is closed and a forgotten password | `make up`, then `make test-e2e` | 7 journeys |
 
@@ -122,6 +157,8 @@ CI runs all of them, and checks that the API refuses to start without secrets.
 
 ## API Reference
 
+What belongs to another landlord answers `404`, like something that does not exist.
+
 | Method & Path | Role / Guard | Purpose |
 |---|---|---|
 | `GET /health` | Public | Health check including the database, and whether this is a demo |
@@ -130,7 +167,7 @@ CI runs all of them, and checks that the API refuses to start without secrets.
 | `POST /v1/auth/logout-everywhere`, `/password` | Tenant+ | End all own sessions; change the password, which ends them too and answers with new tokens |
 | `POST /v1/auth/reset-password` | Reset code | Set a new password with a code; ends every session and answers with new tokens |
 | `POST /v1/accounts/{id}/reset-code` | Landlord | A code for a tenant or accountant who forgot the password (once, 24 hours) |
-| `GET /v1/accounts`, `POST /v1/accounts/{id}/close`, `/reopen` | Landlord | Who has an account, and who may sign in |
+| `GET /v1/accounts`, `POST /v1/accounts/{id}/close`, `/reopen` | Landlord | Who of their people has an account, and who may sign in |
 | `POST /v1/auth/register` | Invitation code | New tenant or accountant |
 | `POST /v1/auth/redeem` | Tenant | Attach an existing account to a lease |
 | `POST /v1/invitations` | Landlord | Create a code for a lease or an accountant |

@@ -9,6 +9,7 @@ import dev.rentledger.repo.AppUserRepository;
 import dev.rentledger.repo.AuditLogRepository;
 import dev.rentledger.repo.InvitationRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -33,8 +34,9 @@ public class AuthService {
     private static final String NOBODY = AuthCrypto.hashPassword(UUID.randomUUID().toString());
 
     private static final String DEMO_PASSWORD = "rentledger123";
+    private static final String DEMO_LANDLORD = "landlord@rentledger.dev";
     private static final String DEMO_TENANT = "tenant@rentledger.dev";
-    private static final Set<String> DEMO_EMAILS = Set.of("landlord@rentledger.dev", "accountant@rentledger.dev", DEMO_TENANT);
+    public static final Set<String> DEMO_EMAILS = Set.of(DEMO_LANDLORD, "accountant@rentledger.dev", DEMO_TENANT);
 
     public record UserDto(UUID id, String email, String name, String role, UUID leaseId, String unitCode) {}
     public record AuthTokens(String accessToken, String refreshToken, UserDto user) {}
@@ -49,7 +51,9 @@ public class AuthService {
     private final SessionStore sessions;
     private final SignInLimiter limiter;
     private final PasswordResets resets;
+    private final OrganizationGuard guard;
     private final TransactionTemplate tx;
+    private final JdbcClient jdbc;
 
     public AuthService(
             AppUserRepository userRepo,
@@ -60,7 +64,9 @@ public class AuthService {
             SessionStore sessions,
             SignInLimiter limiter,
             PasswordResets resets,
-            TransactionTemplate tx
+            OrganizationGuard guard,
+            TransactionTemplate tx,
+            JdbcClient jdbc
     ) {
         this.userRepo = userRepo;
         this.auditRepo = auditRepo;
@@ -70,13 +76,31 @@ public class AuthService {
         this.sessions = sessions;
         this.limiter = limiter;
         this.resets = resets;
+        this.guard = guard;
         this.tx = tx;
+        this.jdbc = jdbc;
     }
 
-    public void seedDemoUsers() {
-        createUserIfMissing("landlord@rentledger.dev", "Building Landlord", "LANDLORD", DEMO_PASSWORD);
-        createUserIfMissing("accountant@rentledger.dev", "Finance Accountant", "ACCOUNTANT", DEMO_PASSWORD);
-        createUserIfMissing(DEMO_TENANT, "Vu Thi Mai Anh (P302)", "TENANT", DEMO_PASSWORD);
+    /** Returns the organization of the demo. */
+    @Transactional
+    public UUID seedDemoUsers() {
+        UUID organization = userRepo.findByEmail(DEMO_LANDLORD).map(AppUser::getOrganizationId).orElseGet(this::newOrganization);
+        createUserIfMissing(DEMO_LANDLORD, "Building Landlord", "LANDLORD", organization, DEMO_PASSWORD);
+        createUserIfMissing("accountant@rentledger.dev", "Finance Accountant", "ACCOUNTANT", organization, DEMO_PASSWORD);
+        createUserIfMissing(DEMO_TENANT, "Vu Thi Mai Anh (P302)", "TENANT", organization, DEMO_PASSWORD);
+        return organization;
+    }
+
+    private UUID newOrganization() {
+        return jdbc.sql("INSERT INTO organizations (id) VALUES (gen_random_uuid()) RETURNING id").query(UUID.class).single();
+    }
+
+    /** The one landlord of this server, if there is only one. Somebody without a building counts too: the money may be theirs. */
+    public Optional<UUID> onlyOrganization() {
+        List<AppUser> all = userRepo.findByRole("LANDLORD");
+        List<AppUser> working = all.stream().filter(this::maySignIn).toList();
+        List<UUID> found = (working.isEmpty() ? all : working).stream().map(AppUser::getOrganizationId).distinct().toList();
+        return found.size() == 1 ? Optional.of(found.getFirst()) : Optional.empty();
     }
 
     public void assignDemoTenant(UUID leaseId) {
@@ -90,26 +114,58 @@ public class AuthService {
         return userRepo.findByRole("LANDLORD").stream().anyMatch(this::maySignIn);
     }
 
-    public boolean createFirstLandlord(String rawEmail, String password) {
+    /**
+     * Every new address is a landlord with data of their own. Only if no landlord can sign in any more,
+     * the new one takes over what is there: the data of a demo, or of the only landlord, would be lost otherwise.
+     */
+    @Transactional
+    public boolean createLandlord(String rawEmail, String password) {
         String email = cleanEmail(rawEmail);
         if (DEMO_EMAILS.contains(email)) {
             throw new IllegalStateException("RENTLEDGER_ADMIN_EMAIL is the address of a demo account. Please use another one");
         }
-        if (userRepo.findByEmail(email).isPresent()) return false;
+        Optional<AppUser> known = userRepo.findByEmail(email);
+        if (known.isPresent()) {
+            if ("LANDLORD".equals(known.get().getRole())) return false;
+            throw new IllegalStateException("RENTLEDGER_ADMIN_EMAIL is the address of a tenant or accountant here. Please use another one");
+        }
         if (password == null || password.length() < MIN_ADMIN_PASSWORD || DEMO_PASSWORD.equals(password)) {
             throw new IllegalStateException("RENTLEDGER_ADMIN_PASSWORD must have at least " + MIN_ADMIN_PASSWORD + " characters");
         }
-        return createUserIfMissing(email, "Landlord", "LANDLORD", password);
+        return createUserIfMissing(email, "Landlord", "LANDLORD", hasLandlord() ? newOrganization() : takeOver(), password);
     }
 
-    private boolean createUserIfMissing(String email, String name, String role, String password) {
+    private UUID takeOver() {
+        Optional<UUID> oldest = jdbc.sql("SELECT id FROM organizations ORDER BY created_at, id LIMIT 1").query(UUID.class).optional();
+        if (oldest.isEmpty()) return newOrganization();
+        List<AppUser> people = userRepo.findByOrganizationIdOrderByCreatedAtAsc(oldest.get());
+        if (people.stream().anyMatch(u -> DEMO_LANDLORD.equals(u.getEmail()))) {
+            // In a demo everybody could invite themselves. The new landlord lets in whom they know
+            AuthPrincipal system = AuthPrincipal.system(oldest.get());
+            people.stream().filter(u -> !u.isClosed() && !DEMO_EMAILS.contains(u.getEmail())).forEach(u -> {
+                close(u);
+                recordAudit(system, "account.closed", "user", u.getEmail(), "Open since the demo");
+            });
+            jdbc.sql("UPDATE invitations SET expires_at = now() WHERE organization_id = ? AND used_at IS NULL AND expires_at > now()").param(oldest.get()).update();
+        }
+        return oldest.get();
+    }
+
+    private void close(AppUser u) {
+        u.setClosedAt(Instant.now());
+        sessions.endAll(u.getId());
+        resets.forget(u.getId());
+    }
+
+    private boolean createUserIfMissing(String email, String name, String role, UUID organizationId, String password) {
         if (userRepo.findByEmail(email).isPresent()) return false;
-        userRepo.save(newUser(email, name, role, null, password));
+        userRepo.save(newUser(email, name, role, null, organizationId, password));
         return true;
     }
 
-    private static AppUser newUser(String email, String name, String role, UUID leaseId, String password) {
+    private static AppUser newUser(String email, String name, String role, UUID leaseId, UUID organizationId, String password) {
         AppUser u = new AppUser();
+        u.setOrganizationId(organizationId);
         u.setEmail(email);
         u.setName(name);
         u.setRole(role);
@@ -138,11 +194,12 @@ public class AuthService {
 
     /** The code is shown once. The database only knows its hash. */
     @Transactional
-    public NewInvitation invite(String role, UUID leaseId, String actorEmail) {
+    public NewInvitation invite(String role, UUID leaseId, AuthPrincipal actor) {
         String unit = "";
         if ("TENANT".equals(role)) {
             if (leaseId == null) throw new IllegalArgumentException("leaseId is required to invite a tenant");
-            UnitLease lease = leaseRepo.findById(leaseId).orElseThrow(() -> new IllegalArgumentException("Lease not found"));
+            guard.lease(actor, leaseId);
+            UnitLease lease = leaseRepo.findById(leaseId).orElseThrow();
             if (!lease.isActive()) throw new IllegalStateException("Lease " + lease.getUnitCode() + " is already settled");
             unit = " for " + lease.getUnitCode();
         } else if (leaseId != null) {
@@ -150,8 +207,8 @@ public class AuthService {
         }
         String code = InvitationCode.create();
         Instant expiresAt = Instant.now().plus(INVITATION_TTL);
-        Invitation saved = invitationRepo.save(new Invitation(InvitationCode.hash(code), role, leaseId, actorEmail, expiresAt));
-        recordAudit(actorEmail, "invitation.created", "invitation", saved.getId().toString(), role + unit);
+        Invitation saved = invitationRepo.save(new Invitation(InvitationCode.hash(code), role, leaseId, actor.organizationId(), actor.email(), expiresAt));
+        recordAudit(actor, "invitation.created", "invitation", saved.getId().toString(), role + unit);
         return new NewInvitation(code, role, leaseId, expiresAt);
     }
 
@@ -162,23 +219,30 @@ public class AuthService {
         if (userRepo.findByEmail(cleanEmail).isPresent()) {
             throw new IllegalStateException("Email already registered");
         }
-        AppUser u = userRepo.saveAndFlush(newUser(cleanEmail, name.trim(), invitation.getRole(), invitation.getLeaseId(), password));
+        AppUser u = userRepo.saveAndFlush(newUser(cleanEmail, name.trim(), invitation.getRole(), invitation.getLeaseId(), invitation.getOrganizationId(), password));
         invitation.use(u.getId());
-        recordAudit(cleanEmail, "invitation.used", "user", cleanEmail, u.getRole());
+        recordAudit(u, "invitation.used", "user", cleanEmail, u.getRole());
         return tokens(u, sessions.open(u.getId()));
     }
 
     /** For a tenant who already has an account: a new lease, or an account of a release without invitations. */
     @Transactional
-    public UserDto redeem(UUID userId, String code) {
-        AppUser u = userRepo.findByIdForUpdate(userId).orElseThrow(() -> new SecurityException("Account not found"));
+    public UserDto redeem(AuthPrincipal actor, String code) {
+        AppUser u = userRepo.findByIdForUpdate(actor.userId()).orElseThrow(() -> new SecurityException("Account not found"));
         Invitation invitation = openInvitation(code);
         if (!"TENANT".equals(u.getRole()) || !"TENANT".equals(invitation.getRole())) {
             throw new IllegalArgumentException("This code is not for your account");
         }
+        if (!u.getOrganizationId().equals(invitation.getOrganizationId())) {
+            // The landlord of before may have made a code for this account, and used it
+            resets.forget(u.getId());
+            sessions.endOthers(u.getId(), actor.sessionId());
+            recordAudit(u, "account.moved", "user", u.getEmail(), "Took an invitation of another landlord");
+            u.setOrganizationId(invitation.getOrganizationId());
+        }
         u.setLeaseId(invitation.getLeaseId());
         invitation.use(u.getId());
-        recordAudit(u.getEmail(), "invitation.used", "user", u.getEmail(), "TENANT");
+        recordAudit(u, "invitation.used", "user", u.getEmail(), "TENANT");
         return toDto(u);
     }
 
@@ -217,7 +281,7 @@ public class AuthService {
         return tx.execute(s -> sessions.renew(refreshToken).flatMap(session -> {
             AppUser u = userRepo.findById(session.userId()).orElseThrow();
             if (session.refreshToken() == null) {
-                recordAudit(u.getEmail(), "session.token_reused", "user", u.getEmail(), "An old refresh token came back. The session has ended");
+                recordAudit(u, "session.token_reused", "user", u.getEmail(), "An old refresh token came back. The session has ended");
                 return Optional.empty();
             }
             return Optional.of(u).filter(this::maySignIn).map(user -> tokens(user, session));
@@ -232,7 +296,7 @@ public class AuthService {
     public void logoutEverywhere(UUID userId) {
         AppUser u = userRepo.findByIdForUpdate(userId).orElseThrow();
         sessions.endAll(userId);
-        recordAudit(u.getEmail(), "session.all_ended", "user", u.getEmail(), "");
+        recordAudit(u, "session.all_ended", "user", u.getEmail(), "");
     }
 
     /** Ends every session, and starts a new one for whoever knew the password. */
@@ -248,24 +312,30 @@ public class AuthService {
             u.setPasswordHash(hash);
             sessions.endAll(userId);
             resets.forget(userId);
-            recordAudit(u.getEmail(), "password.changed", "user", u.getEmail(), "");
+            recordAudit(u, "password.changed", "user", u.getEmail(), "");
             return tokens(u, sessions.open(userId));
         });
         limiter.succeeded(address, found.getEmail());
         return tokens;
     }
 
+    /** Checked under the lock, because a tenant can move to another landlord. */
+    private AppUser lockAccount(UUID userId, AuthPrincipal actor) {
+        return userRepo.findByIdForUpdate(userId).filter(u -> u.getOrganizationId().equals(actor.organizationId()))
+                .orElseThrow(() -> new OrganizationGuard.NotFoundException("Account"));
+    }
+
     /** The landlord hands the code over. There is no mail server, and they know the person. */
     @Transactional
     public PasswordResets.ResetCode createResetCode(UUID userId, AuthPrincipal actor) {
-        AppUser u = userRepo.findByIdForUpdate(userId).orElseThrow(() -> new IllegalArgumentException("Account not found"));
+        AppUser u = lockAccount(userId, actor);
         // Otherwise an open window of a landlord, or the public password of the demo landlord, would be enough to take one over
         if ("LANDLORD".equals(u.getRole())) {
             throw new IllegalStateException("The password of a landlord is reset on the server, with RESET_CODE_FOR in .env");
         }
         refuseDemoAccount(u);
         if (u.isClosed()) throw new IllegalStateException(u.getEmail() + " is closed. Let them in again first");
-        return newResetCode(u, actor.email());
+        return newResetCode(u, actor);
     }
 
     /** For a landlord who forgot the password: whoever can restart the server and read its log may have a code. */
@@ -273,11 +343,11 @@ public class AuthService {
     public Optional<PasswordResets.ResetCode> createResetCodeAtStart(String email) {
         return userRepo.findByEmail(cleanEmail(email)).flatMap(u -> userRepo.findByIdForUpdate(u.getId()))
                 .filter(u -> !u.isClosed() && !DEMO_EMAILS.contains(u.getEmail()))
-                .map(u -> newResetCode(u, "system"));
+                .map(u -> newResetCode(u, AuthPrincipal.system(u.getOrganizationId())));
     }
 
-    private PasswordResets.ResetCode newResetCode(AppUser u, String actorEmail) {
-        recordAudit(actorEmail, "password.reset_code_created", "user", u.getEmail(), u.getRole());
+    private PasswordResets.ResetCode newResetCode(AppUser u, AuthPrincipal actor) {
+        recordAudit(actor, "password.reset_code_created", "user", u.getEmail(), u.getRole());
         return resets.create(u.getId(), u.getEmail());
     }
 
@@ -290,7 +360,7 @@ public class AuthService {
                     .orElseThrow(AuthService::wrongResetCode);
             u.setPasswordHash(hash);
             sessions.endAll(userId);
-            recordAudit(u.getEmail(), "password.reset", "user", u.getEmail(), "");
+            recordAudit(u, "password.reset", "user", u.getEmail(), "");
             return tokens(u, sessions.open(userId));
         });
         // They probably tried a few times before they asked
@@ -306,8 +376,8 @@ public class AuthService {
         if (DEMO_EMAILS.contains(u.getEmail())) throw new IllegalStateException("Demo accounts stay as they are");
     }
 
-    public List<Account> accounts() {
-        List<AppUser> users = userRepo.findAllByOrderByCreatedAtAsc();
+    public List<Account> accounts(UUID organizationId) {
+        List<AppUser> users = userRepo.findByOrganizationIdOrderByCreatedAtAsc(organizationId);
         Map<UUID, String> units = leaseRepo.findAllById(users.stream().map(AppUser::getLeaseId).filter(Objects::nonNull).toList())
                 .stream().collect(Collectors.toMap(UnitLease::getId, UnitLease::getUnitCode));
         return users.stream().map(u -> account(u, units.get(u.getLeaseId()))).toList();
@@ -320,34 +390,40 @@ public class AuthService {
     /** Somebody who left. It counts at once, whatever tokens they still have. */
     @Transactional
     public Account setAccess(UUID userId, boolean open, AuthPrincipal actor) {
-        AppUser u = userRepo.findByIdForUpdate(userId).orElseThrow(() -> new IllegalArgumentException("Account not found"));
+        AppUser u = lockAccount(userId, actor);
         if (u.getId().equals(actor.userId())) throw new IllegalStateException("You cannot close your own account");
         refuseDemoAccount(u);
-        u.setClosedAt(open ? null : Instant.now());
-        if (!open) {
-            sessions.endAll(userId);
-            resets.forget(userId);
-        }
-        recordAudit(actor.email(), open ? "account.reopened" : "account.closed", "user", u.getEmail(), u.getRole());
+        if (open) u.setClosedAt(null);
+        else close(u);
+        recordAudit(actor, open ? "account.reopened" : "account.closed", "user", u.getEmail(), u.getRole());
         return account(u, toDto(u).unitCode());
     }
 
     /** Role and lease come from the database, so that a change counts at once. */
     public Optional<AuthPrincipal> parseAccessToken(String token) {
         return AuthCrypto.verifyJwt(token, props.jwtSecret())
-                .flatMap(c -> sessions.userOf(c.sid()))
-                .flatMap(userRepo::findById)
-                .filter(this::maySignIn)
-                .map(u -> new AuthPrincipal(u.getId(), u.getEmail(), u.getRole(), u.getLeaseId()));
+                .flatMap(c -> sessions.userOf(c.sid())
+                        .flatMap(userRepo::findById)
+                        .filter(this::maySignIn)
+                        .map(u -> new AuthPrincipal(u.getId(), u.getEmail(), u.getRole(), u.getLeaseId(), u.getOrganizationId(), c.sid())));
     }
 
     public UserDto me(UUID userId) {
         return userRepo.findById(userId).map(this::toDto).orElseThrow(() -> new SecurityException("Account not found"));
     }
 
-    public void recordAudit(String actorEmail, String action, String resourceType, String resourceId, String detail) {
+    public void recordAudit(AuthPrincipal actor, String action, String resourceType, String resourceId, String detail) {
+        recordAudit(actor.organizationId(), actor.email(), action, resourceType, resourceId, detail);
+    }
+
+    private void recordAudit(AppUser actor, String action, String resourceType, String resourceId, String detail) {
+        recordAudit(actor.getOrganizationId(), actor.getEmail(), action, resourceType, resourceId, detail);
+    }
+
+    private void recordAudit(UUID organizationId, String actorEmail, String action, String resourceType, String resourceId, String detail) {
         AuditLog log = new AuditLog();
-        log.setActorEmail(actorEmail != null ? actorEmail : "system");
+        log.setOrganizationId(organizationId);
+        log.setActorEmail(actorEmail);
         log.setAction(action);
         log.setResourceType(resourceType);
         log.setResourceId(resourceId);
@@ -355,7 +431,7 @@ public class AuthService {
         auditRepo.save(log);
     }
 
-    public List<AuditLog> recentAuditLogs() {
-        return auditRepo.findTop50ByOrderByCreatedAtDesc();
+    public List<AuditLog> recentAuditLogs(UUID organizationId) {
+        return auditRepo.findTop50ByOrganizationIdOrderByCreatedAtDesc(organizationId);
     }
 }

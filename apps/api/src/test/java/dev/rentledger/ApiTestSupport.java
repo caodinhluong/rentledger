@@ -77,7 +77,9 @@ abstract class ApiTestSupport {
     }
 
     String demoBuilding() {
-        return jdbc.queryForObject("SELECT id::text FROM buildings ORDER BY created_at LIMIT 1", String.class);
+        return jdbc.queryForObject("""
+                SELECT b.id::text FROM buildings b JOIN app_users u ON u.organization_id = b.organization_id
+                WHERE u.email = 'landlord@rentledger.dev' ORDER BY b.created_at LIMIT 1""", String.class);
     }
 
     static String unique(String prefix) {
@@ -86,8 +88,12 @@ abstract class ApiTestSupport {
 
     /** One person, no meters: a full month costs RENT + 150,000 VND. */
     Map<String, Object> leaseRequest(String unit, long deposit) {
+        return leaseRequest(demoBuilding(), unit, deposit);
+    }
+
+    Map<String, Object> leaseRequest(String building, String unit, long deposit) {
         Map<String, Object> body = new HashMap<>(Map.of(
-                "buildingId", demoBuilding(), "unitCode", unit, "tenantName", "Tenant of " + unit, "occupants", 1,
+                "buildingId", building, "unitCode", unit, "tenantName", "Tenant of " + unit, "occupants", 1,
                 "monthlyRentVnd", RENT, "securityDepositVnd", deposit, "initialElecMeter", 0, "initialWaterMeter", 0));
         body.put("tenantPhone", "0900000000");
         return body;

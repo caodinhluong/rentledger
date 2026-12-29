@@ -6,6 +6,7 @@ import dev.rentledger.entity.UnitLease;
 import dev.rentledger.repo.BuildingRepository;
 import dev.rentledger.repo.InvoiceRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
+import dev.rentledger.security.AuthPrincipal;
 import dev.rentledger.security.AuthService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.ApplicationArguments;
@@ -15,6 +16,7 @@ import org.springframework.stereotype.Component;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.UUID;
 
 /** Sample data and accounts with public passwords. */
 @Component
@@ -22,6 +24,7 @@ import java.time.temporal.ChronoUnit;
 public class DemoSeeder implements ApplicationRunner {
 
     private final BuildingRepository buildingRepo;
+    private final BankAccounts accounts;
     private final LeaseService leaseService;
     private final BillingService billingService;
     private final ReconciliationService reconciliationService;
@@ -31,6 +34,7 @@ public class DemoSeeder implements ApplicationRunner {
 
     public DemoSeeder(
             BuildingRepository buildingRepo,
+            BankAccounts accounts,
             LeaseService leaseService,
             BillingService billingService,
             ReconciliationService reconciliationService,
@@ -39,6 +43,7 @@ public class DemoSeeder implements ApplicationRunner {
             InvoiceRepository invoiceRepo
     ) {
         this.buildingRepo = buildingRepo;
+        this.accounts = accounts;
         this.leaseService = leaseService;
         this.billingService = billingService;
         this.reconciliationService = reconciliationService;
@@ -49,18 +54,19 @@ public class DemoSeeder implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        authService.seedDemoUsers();
-        if (buildingRepo.count() == 0) {
-            seedBuilding();
+        UUID organization = authService.seedDemoUsers();
+        if (buildingRepo.findByOrganizationIdOrderByCreatedAtAsc(organization).isEmpty()) {
+            seedBuilding(AuthPrincipal.system(organization));
         }
-        buildingRepo.findAll().stream()
+        buildingRepo.findByOrganizationIdOrderByCreatedAtAsc(organization).stream()
                 .flatMap(b -> leaseRepo.findByBuildingIdAndUnitCodeAndActiveTrue(b.getId(), "P302").stream())
                 .findFirst()
                 .ifPresent(lease -> authService.assignDemoTenant(lease.getId()));
     }
 
-    private void seedBuilding() {
+    private void seedBuilding(AuthPrincipal system) {
         Building b = new Building();
+        b.setOrganizationId(system.organizationId());
         b.setName("Sunrise Residence Hung Yen");
         b.setAddress("28 Nguyen Van Linh, Hung Yen");
         b.setBankBin("970422");
@@ -70,6 +76,7 @@ public class DemoSeeder implements ApplicationRunner {
         b.setUseEvnProgressive(true);
         b.setWaterPriceVnd(25_000L);
         b.setServiceFeePerPersonVnd(150_000L);
+        accounts.claim(b.getBankAccountNo(), system.organizationId());
         Building savedBuilding = buildingRepo.save(b);
 
         record SeedRoom(String code, String tenant, int occ, long rent, long deposit, int prevE, int newE, int prevW, int newW, Integer days, String payMode) {}
@@ -94,11 +101,11 @@ public class DemoSeeder implements ApplicationRunner {
                     r.deposit(),
                     r.prevE(),
                     r.prevW()
-            ), "system");
+            ), system);
 
             Invoice inv = billingService.issueMonthlyInvoice(new BillingService.IssueInvoiceRequest(
                     savedLease.getId(), "2026-12", r.days(), null, r.newE(), r.newW(), true
-            ), "system");
+            ), system);
 
             if ("P202".equals(r.code())) { // one that is late, to show the late fee
                 inv.setIssuedAt(Instant.now().minus(10, ChronoUnit.DAYS));

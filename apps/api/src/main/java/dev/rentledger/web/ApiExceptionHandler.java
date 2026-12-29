@@ -1,5 +1,6 @@
 package dev.rentledger.web;
 
+import dev.rentledger.security.OrganizationGuard;
 import dev.rentledger.security.TooManyAttemptsException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +40,12 @@ public class ApiExceptionHandler {
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
     public ResponseEntity<?> unreadable(Exception e) {
         return error(HttpStatus.BAD_REQUEST, "The request is not valid JSON, or a value has the wrong type");
+    }
+
+    /** Also for what belongs to another landlord. */
+    @ExceptionHandler
+    public ResponseEntity<?> notFound(OrganizationGuard.NotFoundException e) {
+        return error(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
     @ExceptionHandler

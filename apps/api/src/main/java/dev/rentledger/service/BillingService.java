@@ -10,7 +10,9 @@ import dev.rentledger.entity.UnitLease;
 import dev.rentledger.repo.BuildingRepository;
 import dev.rentledger.repo.InvoiceRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
+import dev.rentledger.security.AuthPrincipal;
 import dev.rentledger.security.AuthService;
+import dev.rentledger.security.OrganizationGuard;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.stereotype.Service;
@@ -33,6 +35,7 @@ public class BillingService {
     private final LeaseLocks locks;
     private final LedgerService ledgerService;
     private final AuthService authService;
+    private final OrganizationGuard guard;
     private final ObjectMapper objectMapper;
 
     public BillingService(
@@ -42,7 +45,8 @@ public class BillingService {
             LeaseLocks locks,
             LedgerService ledgerService,
             AuthService authService,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            OrganizationGuard guard
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseRepo = leaseRepo;
@@ -50,6 +54,7 @@ public class BillingService {
         this.locks = locks;
         this.ledgerService = ledgerService;
         this.authService = authService;
+        this.guard = guard;
         this.objectMapper = objectMapper;
     }
 
@@ -86,7 +91,8 @@ public class BillingService {
     ) {}
 
     @Transactional
-    public Invoice issueMonthlyInvoice(IssueInvoiceRequest req, String actorEmail) {
+    public Invoice issueMonthlyInvoice(IssueInvoiceRequest req, AuthPrincipal actor) {
+        guard.lease(actor, req.leaseId());
         UnitLease lease = locks.lease(req.leaseId());
         if (!lease.isActive()) {
             throw new IllegalArgumentException("Cannot bill an inactive/settled lease (" + lease.getUnitCode() + ")");
@@ -185,18 +191,19 @@ public class BillingService {
         // Auto-apply any Tenant Advance Credit Liability (Account 2100) cleanly!
         boolean shouldAutoApply = req.autoApplyCredit() == null || req.autoApplyCredit();
         if (shouldAutoApply && lease.getCreditBalanceVnd() > 0L) {
-            saved = applyCreditInternal(saved, lease, building, actorEmail);
+            saved = applyCreditInternal(saved, lease, building, actor);
         }
 
-        if (!"system".equals(actorEmail)) {
-            authService.recordAudit(actorEmail, "invoice.issued", "invoice", saved.getReferenceCode(),
+        if (!actor.isSystem()) {
+            authService.recordAudit(actor, "invoice.issued", "invoice", saved.getReferenceCode(),
                     "Unit " + saved.getUnitCode() + " total=" + saved.getTotalAmountVnd() + " creditApplied=" + saved.getCreditAppliedVnd());
         }
         return saved;
     }
 
     @Transactional
-    public List<Invoice> batchIssueInvoices(UUID buildingId, BatchBillRequest req, String actorEmail) {
+    public List<Invoice> batchIssueInvoices(UUID buildingId, BatchBillRequest req, AuthPrincipal actor) {
+        guard.building(actor, buildingId);
         // Always in the same order, so that two batches do not wait for each other.
         List<BatchBillEntry> entries = req.entries().stream().sorted(Comparator.comparing(BatchBillEntry::leaseId)).toList();
         List<Invoice> issued = new ArrayList<>();
@@ -211,7 +218,7 @@ public class BillingService {
                             entry.newWaterMeter(),
                             req.autoApplyCredit()
                     ),
-                    actorEmail
+                    actor
             );
             if (!inv.getBuildingId().equals(buildingId)) {
                 throw new IllegalArgumentException("Lease does not belong to building " + buildingId);
@@ -225,7 +232,8 @@ public class BillingService {
      * Explicitly applies available Tenant Advance Credit Liability (Account 2100) to an open invoice.
      */
     @Transactional
-    public Invoice applyTenantCredit(UUID invoiceId, String actorEmail) {
+    public Invoice applyTenantCredit(UUID invoiceId, AuthPrincipal actor) {
+        guard.invoice(actor, invoiceId);
         LeaseLocks.Locked locked = locks.invoice(invoiceId);
         Invoice inv = locked.invoice();
         UnitLease lease = locked.lease();
@@ -238,13 +246,13 @@ public class BillingService {
         Building building = buildingRepo.findById(inv.getBuildingId())
                 .orElseThrow(() -> new IllegalArgumentException("Building not found"));
 
-        Invoice updated = applyCreditInternal(inv, lease, building, actorEmail);
-        authService.recordAudit(actorEmail, "invoice.credit_applied", "invoice", updated.getReferenceCode(),
+        Invoice updated = applyCreditInternal(inv, lease, building, actor);
+        authService.recordAudit(actor, "invoice.credit_applied", "invoice", updated.getReferenceCode(),
                 "Applied Account 2100 credit; new remaining due=" + updated.getAmountDueVnd());
         return updated;
     }
 
-    private Invoice applyCreditInternal(Invoice inv, UnitLease lease, Building building, String actorEmail) {
+    private Invoice applyCreditInternal(Invoice inv, UnitLease lease, Building building, AuthPrincipal actor) {
         long due = inv.getAmountDueVnd();
         long apply = Math.min(due, lease.getCreditBalanceVnd());
         if (apply <= 0L) return inv;
@@ -263,7 +271,7 @@ public class BillingService {
         je.setInvoiceId(inv.getId());
         je.setEventType("CREDIT_APPLIED");
         je.setExternalRef(inv.getReferenceCode() + "-CR");
-        je.setDescription("Applied Account 2100 advance credit (" + apply + " VND) to " + inv.getReferenceCode() + " by " + actorEmail);
+        je.setDescription("Applied Account 2100 advance credit (" + apply + " VND) to " + inv.getReferenceCode() + " by " + actor.email());
         je.addLine(LedgerService.ACC_TENANT_CREDIT, "Tenant Advance Credit Liability", apply, 0L);
         je.addLine(LedgerService.ACC_AR, "Accounts Receivable", 0L, apply);
         ledgerService.postBalanced(je);
@@ -278,7 +286,8 @@ public class BillingService {
      * Another amount is possible up to the most that the rule ever allows for this debt.
      */
     @Transactional
-    public Invoice applyLateFee(UUID invoiceId, Long customFeeVnd, String actorEmail) {
+    public Invoice applyLateFee(UUID invoiceId, Long customFeeVnd, AuthPrincipal actor) {
+        guard.invoice(actor, invoiceId);
         Invoice inv = locks.invoice(invoiceId).invoice();
         if (!inv.isOpen()) {
             throw new IllegalStateException("Cannot apply late fee to a " + inv.getStatus() + " invoice");
@@ -314,7 +323,7 @@ public class BillingService {
         je.addLine(LedgerService.ACC_FEE_REVENUE, "Late Fee & Damage Recovery Revenue", 0L, fee);
         ledgerService.postBalanced(je);
 
-        authService.recordAudit(actorEmail, "invoice.late_fee_applied", "invoice", inv.getReferenceCode(),
+        authService.recordAudit(actor, "invoice.late_fee_applied", "invoice", inv.getReferenceCode(),
                 "Assessed late fee " + fee + " VND after " + days + " days");
         return saved;
     }
@@ -324,7 +333,8 @@ public class BillingService {
      * Only allowed on UNPAID invoices with zero paid/credit amount.
      */
     @Transactional
-    public Invoice voidInvoice(UUID invoiceId, String reason, String actorEmail) {
+    public Invoice voidInvoice(UUID invoiceId, String reason, AuthPrincipal actor) {
+        guard.invoice(actor, invoiceId);
         LeaseLocks.Locked locked = locks.invoice(invoiceId);
         Invoice inv = locked.invoice();
         UnitLease lease = locked.lease();
@@ -373,7 +383,7 @@ public class BillingService {
         je.addLine(LedgerService.ACC_AR, "Accounts Receivable", 0L, inv.getTotalAmountVnd());
         ledgerService.postBalanced(je);
 
-        authService.recordAudit(actorEmail, "invoice.voided", "invoice", inv.getReferenceCode(), inv.getVoidReason());
+        authService.recordAudit(actor, "invoice.voided", "invoice", inv.getReferenceCode(), inv.getVoidReason());
         return saved;
     }
 }

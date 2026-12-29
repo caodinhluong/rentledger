@@ -1,5 +1,6 @@
 package dev.rentledger.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.UUID;
@@ -23,11 +24,20 @@ public class BankWebhookEvent {
     @Column(name = "raw_memo", columnDefinition = "TEXT", nullable = false)
     private String rawMemo;
 
+    /** Where the money arrived, if the bank said so. */
+    @Column(name = "account_no")
+    private String accountNo;
+
     @Column(name = "extracted_ref_code")
     private String extractedRefCode;
 
     @Column(name = "matched_invoice_id")
     private UUID matchedInvoiceId;
+
+    /** Who may see it. Null: with several landlords here, nobody knows yet whose money it is. */
+    @JsonIgnore
+    @Column(name = "organization_id")
+    private UUID organizationId;
 
     /** Whose ledger took it in on account 2190. Null: matched at once, or there was no building yet. */
     @Column(name = "building_id")
@@ -57,10 +67,14 @@ public class BankWebhookEvent {
     public void setAmountVnd(long amountVnd) { this.amountVnd = amountVnd; }
     public String getRawMemo() { return rawMemo; }
     public void setRawMemo(String rawMemo) { this.rawMemo = rawMemo; }
+    public String getAccountNo() { return accountNo; }
+    public void setAccountNo(String accountNo) { this.accountNo = accountNo; }
     public String getExtractedRefCode() { return extractedRefCode; }
     public void setExtractedRefCode(String extractedRefCode) { this.extractedRefCode = extractedRefCode; }
     public UUID getMatchedInvoiceId() { return matchedInvoiceId; }
     public void setMatchedInvoiceId(UUID matchedInvoiceId) { this.matchedInvoiceId = matchedInvoiceId; }
+    public UUID getOrganizationId() { return organizationId; }
+    public void setOrganizationId(UUID organizationId) { this.organizationId = organizationId; }
     public UUID getBuildingId() { return buildingId; }
     public void setBuildingId(UUID buildingId) { this.buildingId = buildingId; }
     public String getOutcome() { return outcome; }

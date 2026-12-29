@@ -8,7 +8,9 @@ import dev.rentledger.entity.UnitLease;
 import dev.rentledger.repo.BuildingRepository;
 import dev.rentledger.repo.InvoiceRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
+import dev.rentledger.security.AuthPrincipal;
 import dev.rentledger.security.AuthService;
+import dev.rentledger.security.OrganizationGuard;
 import jakarta.validation.constraints.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -67,6 +69,7 @@ public class LeaseService {
     private final LeaseLocks locks;
     private final LedgerService ledgerService;
     private final AuthService authService;
+    private final OrganizationGuard guard;
 
     public LeaseService(
             BuildingRepository buildingRepo,
@@ -74,7 +77,8 @@ public class LeaseService {
             InvoiceRepository invoiceRepo,
             LeaseLocks locks,
             LedgerService ledgerService,
-            AuthService authService
+            AuthService authService,
+            OrganizationGuard guard
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseRepo = leaseRepo;
@@ -82,13 +86,12 @@ public class LeaseService {
         this.locks = locks;
         this.ledgerService = ledgerService;
         this.authService = authService;
+        this.guard = guard;
     }
 
     @Transactional
-    public UnitLease createLease(CreateLeaseRequest req, String actorEmail) {
-        if (!buildingRepo.existsById(req.buildingId())) {
-            throw new IllegalArgumentException("Building not found");
-        }
+    public UnitLease createLease(CreateLeaseRequest req, AuthPrincipal actor) {
+        guard.building(actor, req.buildingId());
         String unitCode = req.unitCode().trim().toUpperCase();
         if (leaseRepo.findByBuildingIdAndUnitCodeAndActiveTrue(req.buildingId(), unitCode).isPresent()) {
             throw new IllegalStateException(unitCode + " has an active lease. Settle it first");
@@ -119,8 +122,8 @@ public class LeaseService {
             ledgerService.postBalanced(je);
         }
 
-        if (!"system".equals(actorEmail)) {
-            authService.recordAudit(actorEmail, "lease.created", "lease", saved.getUnitCode(),
+        if (!actor.isSystem()) {
+            authService.recordAudit(actor, "lease.created", "lease", saved.getUnitCode(),
                     "Tenant " + saved.getTenantName() + " deposit=" + saved.getSecurityDepositVnd());
         }
         return saved;
@@ -131,7 +134,8 @@ public class LeaseService {
      * that changed hands, so it goes through the ledger. The meters are where the next invoice starts: a typing error, or a new meter.
      */
     @Transactional
-    public UnitLease updateLease(UUID leaseId, UpdateLeaseRequest req, String actorEmail) {
+    public UnitLease updateLease(UUID leaseId, UpdateLeaseRequest req, AuthPrincipal actor) {
+        guard.lease(actor, leaseId);
         UnitLease lease = locks.lease(leaseId);
         if (!lease.isActive()) {
             throw new IllegalStateException("Lease " + lease.getUnitCode() + " is already settled");
@@ -167,7 +171,7 @@ public class LeaseService {
             je.addLine(LedgerService.ACC_SECURITY_DEPOSIT, "Tenant Security Deposit Liability", more ? 0L : amount, more ? amount : 0L);
             ledgerService.postBalanced(je);
         }
-        authService.recordAudit(actorEmail, "lease.updated", "lease", lease.getUnitCode(),
+        authService.recordAudit(actor, "lease.updated", "lease", lease.getUnitCode(),
                 "From " + before + " to " + terms(lease) + (reason.isEmpty() ? "" : ": " + reason));
         return leaseRepo.saveAndFlush(lease);
     }
@@ -183,7 +187,8 @@ public class LeaseService {
      * and posts a single balanced double-entry journal entry.
      */
     @Transactional
-    public DepositSettlementResult settleDeposit(UUID leaseId, long damageFeeVnd, String note, String actorEmail) {
+    public DepositSettlementResult settleDeposit(UUID leaseId, long damageFeeVnd, String note, AuthPrincipal actor) {
+        guard.lease(actor, leaseId);
         UnitLease lease = locks.lease(leaseId);
         if (!lease.isActive() || "SETTLED".equals(lease.getStatus())) {
             throw new IllegalStateException("Lease " + lease.getUnitCode() + " is already settled");
@@ -257,7 +262,7 @@ public class LeaseService {
         lease.setSettledAt(Instant.now());
         leaseRepo.save(lease);
 
-        authService.recordAudit(actorEmail, "lease.deposit_settled", "lease", lease.getUnitCode(),
+        authService.recordAudit(actor, "lease.deposit_settled", "lease", lease.getUnitCode(),
                 "Released deposit=" + deposit + ", deducted AR=" + appliedToAr + ", damage=" + safeDamage + ", refund=" + cashRefund);
 
         return new DepositSettlementResult(
@@ -274,7 +279,8 @@ public class LeaseService {
 
     /** Pays credit out in cash, usually money that arrived after the settlement. */
     @Transactional
-    public UnitLease repayCredit(UUID leaseId, long amountVnd, String note, String actorEmail) {
+    public UnitLease repayCredit(UUID leaseId, long amountVnd, String note, AuthPrincipal actor) {
+        guard.lease(actor, leaseId);
         UnitLease lease = locks.lease(leaseId);
         if (amountVnd > lease.getCreditBalanceVnd()) {
             throw new IllegalStateException(lease.getUnitCode() + " has a credit of " + lease.getCreditBalanceVnd() + " VND, not " + amountVnd);
@@ -291,7 +297,7 @@ public class LeaseService {
         je.addLine(LedgerService.ACC_CASH, "Bank Operating Cash", 0L, amountVnd);
         ledgerService.postBalanced(je);
 
-        authService.recordAudit(actorEmail, "lease.credit_repaid", "lease", lease.getUnitCode(),
+        authService.recordAudit(actor, "lease.credit_repaid", "lease", lease.getUnitCode(),
                 "Paid back " + amountVnd + " VND, credit left=" + lease.getCreditBalanceVnd());
         return leaseRepo.save(lease);
     }

@@ -130,6 +130,8 @@ async function run() {
     await page.getByRole('button', { name: /Put it back in the queue/i }).click();
     await page.getByText(/waits in the Reconciliation Queue again/i).waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: /Reconciliation Queue/i }).first().click();
+    // The notice is there before the list has been loaded again
+    await page.getByTestId('unmatched-event-row').nth(waitingBefore - 1).waitFor({ timeout: 10_000 });
     assert.equal(await page.getByTestId('unmatched-event-row').count(), waitingBefore, 'The transfer must wait again');
     await pickAndMatch();
 

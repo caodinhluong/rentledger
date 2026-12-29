@@ -86,6 +86,7 @@ async function undo(ev: BankWebhookItem) {
           Put it back in the queue
         </button>
         <button type="button" class="text-slate-400 hover:text-white" @click="undoing = ''">Cancel</button>
+        <p class="w-full text-slate-400">The money stays in the books as unidentified (Account 2190). If it is not on your bank statement, take it out in the queue afterwards.</p>
       </form>
     </div>
   </div>

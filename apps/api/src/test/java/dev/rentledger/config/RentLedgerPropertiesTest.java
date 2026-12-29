@@ -31,4 +31,11 @@ class RentLedgerPropertiesTest {
             assertThatThrownBy(() -> new RentLedgerProperties(GOOD, GOOD, unclear, null, null, null)).hasMessageContaining("RENTLEDGER_DEMO");
         }
     }
+
+    @Test
+    void aDemoHasNoRealLandlord() {
+        assertThat(new RentLedgerProperties(GOOD, GOOD, "true", " ", "", "").isDemo()).isTrue();
+        assertThatThrownBy(() -> new RentLedgerProperties(GOOD, GOOD, "true", "somebody@example.test", "", "")).hasMessageContaining("RENTLEDGER_ADMIN_EMAIL is for real use");
+        assertThat(new RentLedgerProperties(GOOD, GOOD, "false", "somebody@example.test", "", "").isDemo()).isFalse();
+    }
 }

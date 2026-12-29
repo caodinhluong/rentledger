@@ -20,5 +20,5 @@ public interface AppUserRepository extends JpaRepository<AppUser, UUID> {
 
     List<AppUser> findByRole(String role);
 
-    List<AppUser> findAllByOrderByCreatedAtAsc();
+    List<AppUser> findByOrganizationIdOrderByCreatedAtAsc(UUID organizationId);
 }

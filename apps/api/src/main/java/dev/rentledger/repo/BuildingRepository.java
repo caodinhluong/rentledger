@@ -12,7 +12,7 @@ import java.util.UUID;
 
 public interface BuildingRepository extends JpaRepository<Building, UUID> {
     /** The first one is what a new session shows. */
-    List<Building> findAllByOrderByCreatedAtAsc();
+    List<Building> findByOrganizationIdOrderByCreatedAtAsc(UUID organizationId);
 
     /** For a new invoice: its account and prices stay as they are until the invoice is there. */
     @Lock(LockModeType.PESSIMISTIC_READ)
