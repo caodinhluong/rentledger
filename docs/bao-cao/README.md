@@ -52,3 +52,4 @@ Về bản chất đây là **bản demo một toà nhà, một tổ chức**: k
 | [06-ket-qua-nang-cap-dot-2.md](06-ket-qua-nang-cap-dot-2.md) | Kết quả đợt 2: biểu mẫu hợp đồng, tiền chưa khớp và tiền trả lại, hạn trả và phí trễ hạn, sửa toà nhà |
 | [07-ket-qua-nang-cap-dot-3.md](07-ket-qua-nang-cap-dot-3.md) | Kết quả đợt 3: phiên đăng nhập thu hồi được, giới hạn đăng nhập sai, đóng tài khoản, gỡ khoản tiền ghép nhầm |
 | [08-ket-qua-nang-cap-dot-4.md](08-ket-qua-nang-cap-dot-4.md) | Kết quả đợt 4: đặt lại mật khẩu khi quên, sửa hợp đồng sau khi tạo |
+| [09-ket-qua-nang-cap-dot-5.md](09-ket-qua-nang-cap-dot-5.md) | Kết quả đợt 5: nhiều chủ nhà trên một máy chủ, dữ liệu và tiền tách riêng |
