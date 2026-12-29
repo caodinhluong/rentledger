@@ -1,6 +1,6 @@
 # 04 — Đánh giá và lộ trình nâng cấp RentLedger
 
-> **Trạng thái 2026-12-28:** đã xong N1-01 đến N1-07, BUG-08, 14, 15 và phần CSV của N1-09. SEC-01, 02, 04 và BUG-01, 02, 03, 09 đã được xác nhận bằng cách chạy bản cũ. Đợt 2 xong thêm N1-10 và BUG-06, 07, 10. Đợt 3 xong N2-10, SEC-06, 07, 08, BUG-17 và phần giới hạn đăng nhập của N2-09. Đợt 4 thêm đặt lại mật khẩu và sửa hợp đồng, hai việc không có trong lộ trình ban đầu. Đợt 5 xong N2-01 (SEC-03). Còn lại của đợt sửa lỗi: BUG-13. Kết quả: [05](05-ket-qua-nang-cap-dot-1.md), [06](06-ket-qua-nang-cap-dot-2.md). Nội dung dưới đây giữ nguyên như lúc phân tích.
+> **Trạng thái 2026-12-29:** đã xong N1-01 đến N1-07, BUG-08, 14, 15 và phần CSV của N1-09. SEC-01, 02, 04 và BUG-01, 02, 03, 09 đã được xác nhận bằng cách chạy bản cũ. Đợt 2 xong thêm N1-10 và BUG-06, 07, 10. Đợt 3 xong N2-10, SEC-06, 07, 08, BUG-17 và phần giới hạn đăng nhập của N2-09. Đợt 4 thêm đặt lại mật khẩu và sửa hợp đồng, hai việc không có trong lộ trình ban đầu. Đợt 5 xong N2-01 (SEC-03). Đợt 6 xong N2-02 và BUG-13. Kết quả: báo cáo [05](05-ket-qua-nang-cap-dot-1.md) đến [10](10-ket-qua-nang-cap-dot-6.md). Nội dung dưới đây giữ nguyên như lúc phân tích.
 
 > Phân tích tại commit `c998e21`, ngày 2026-12-26. Tiền tố `apps/api/src/main/java/dev/rentledger/` được viết tắt là `…/`.
 >
