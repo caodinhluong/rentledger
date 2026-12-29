@@ -1,8 +1,8 @@
-# RentLedger v2.5
+# RentLedger v2.6
 
 **FinTech Apartment Billing, 8-Account Double-Entry Accounting & VietQR Auto-Reconciliation Engine — Java 21 + Spring Boot 3.4 + PostgreSQL 16 + Vue 3 / Pinia.**
 
-RentLedger automates residential apartment billing in Vietnam using an immutable 8-account double-entry general ledger (`SUM(DR) == SUM(CR)`), official **EVN 6-tier progressive electricity calculations**, mid-month occupancy proration, **spec-compliant EMVCo/NAPAS 247 VietQR generation (CRC-16/CCITT-FALSE)**, **advisory-lock idempotent HMAC-SHA256 bank webhook reconciliation**, **manual reconciliation queues** for unmatched transfers, **automatic Account `2100` advance credit offsetting**, **immutable invoice void reversals**, and **Account `2200` security deposit move-out settlements**.
+RentLedger automates residential apartment billing in Vietnam using an immutable 8-account double-entry general ledger (`SUM(DR) == SUM(CR)`), **progressive electricity at the state prices of each month with VAT**, mid-month occupancy proration, **spec-compliant EMVCo/NAPAS 247 VietQR generation (CRC-16/CCITT-FALSE)**, **advisory-lock idempotent HMAC-SHA256 bank webhook reconciliation**, **manual reconciliation queues** for unmatched transfers, **automatic Account `2100` advance credit offsetting**, **immutable invoice void reversals**, and **Account `2200` security deposit move-out settlements**.
 
 ---
 
@@ -17,8 +17,9 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
   - Voiding an unpaid invoice never deletes history — it posts an offsetting **Credit Memo Reversal** (`DR 4100/4200/4300 / CR 1200`) and rolls back meter readings cleanly.
   - Move-out settlement (`POST /v1/leases/{id}/settle-deposit`) atomically releases Account `2200` Deposit + Account `2100` Credit, deducts open AR + damage fees, and posts exact tenant cash refund (`CR 1100`) in one balanced entry. Damage beyond the deposit becomes an invoice with its own VietQR.
   - Credit that goes back to a tenant, for example a transfer that came after the settlement, is booked with `DR 2100 / CR 1100`.
-- **Vietnam EVN 6-Tier Progressive Tariff + Late Fee Engine (`BillingEngine.java`):** Exact `BigDecimal` math across all 6 EVN brackets (`0–50` to `401+ kWh`), mid-month proration rounded to 1,000 VND, and late fees that start after the due date of the invoice (`1%/day` capped at `10%`, `50k VND` floor, never above the debt, no fee on a fee, see ADR-12).
-- **Vue 3 + Pinia 7-Tab FinTech Workbench:** Canvas VietQR rendering, EVN breakdown inspector, Unmatched Reconciliation Queue, Lease/Deposit Settlement calculator with live refund preview, building and bank account, own password and the people with an account, 8-account Trial Balance & Audit Trail, and, in demo mode, a 1-click Bank Webhook Simulator.
+- **Electricity at the Prices of the Month (`ElectricityPricing.java`):** Every bill takes the retail prices that counted on its days, from the four decisions since November 2023 (six tiers, five since November 2026), and shows the VAT as a line of its own. The lease says how much of the cheap tiers counts: a household, a quarter for each person who shares, or none if nobody registered them. The quota shrinks with the days somebody lived there, and all lines add up to the đồng (ADR-19).
+- **Proration + Late Fee Engine (`BillingEngine.java`):** Mid-month rent rounded to 1,000 VND, and late fees that start after the due date of the invoice (`1%/day` capped at `10%`, `50k VND` floor, never above the debt, no fee on a fee, see ADR-12).
+- **Vue 3 + Pinia 7-Tab FinTech Workbench:** Canvas VietQR rendering, electricity breakdown, Unmatched Reconciliation Queue, Lease/Deposit Settlement calculator with live refund preview, building and bank account, own password and the people with an account, 8-account Trial Balance & Audit Trail, and, in demo mode, a 1-click Bank Webhook Simulator.
 
 ---
 
@@ -32,7 +33,7 @@ flowchart LR
     API -->|"CSV GL Export & Audit Trail"| GL["Trial Balance & General Ledger"]
 ```
 
-FinTech Architectural Decision Records (ADR-01 → ADR-18) live in [docs/architecture.md](docs/architecture.md).
+FinTech Architectural Decision Records (ADR-01 → ADR-19) live in [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -64,6 +65,8 @@ Limits to know about:
 - **RentLedger books money and never sends it.** Pay a tenant back in your banking app, then record it here.
 - After a change of the bank account, a tenant who saved an older QR picture still pays to the old account.
 - The rates of the late fee are the same for every building. Only the days to pay can be set. Check that your contracts agree to them.
+- **The electricity of your tenants together must not cost more than the bill of the power company** (Circular 60/2025/TT-BCT, article 12). RentLedger does not know that bill, so compare them. They can differ, for example if the company counts another number of households for your address, or if its reading day is not the end of the month.
+- Water is one price per m³ with everything in it, and electricity in a building with a flat price as well.
 - With several buildings, a transfer without a code counts for the building with that `accountNo`, or else for the oldest one of the landlord, until somebody matches it.
 - Put HTTPS in front before anybody signs in over a network. Behind a reverse proxy also set `TRUSTED_PROXY` in `.env` to its address, and close `API_PORT` to everybody else. Otherwise the sign-in limit takes all people for one address.
 - **RentLedger sends no email.** Somebody who forgot the password asks the landlord for a reset code (tab Account) and enters it under "Forgot the password?".
@@ -95,9 +98,33 @@ UPDATE bank_webhook_events SET outcome = 'UNMATCHED', building_id = NULL, manual
 WHERE upper(account_no) = upper('...') AND outcome = 'RETURNED';
 ```
 
+### When the price of electricity or the VAT changes
+
+Prices are the same for every landlord on the server, so whoever runs it adds them, and no new release is needed. Bills that are out stay as they are. Enter the date of the decision, the prices before VAT, and above how many kWh each of them starts. The first one always starts at 0:
+
+```sql
+INSERT INTO electricity_prices (effective_from, decision, over_kwh, price_vnd) VALUES
+  ('2027-..-..', '.../QĐ-BCT', 0, ...), ('2027-..-..', '.../QĐ-BCT', 100, ...), ...;
+```
+
+VAT is 8% until the end of 2026 and 10% from 2027-01-01, because the tax cut of Resolution 204/2025/QH15 ends then. If it is renewed: `UPDATE electricity_vat SET percent = 8 WHERE effective_from = '2027-01-01'`, and a row for the day after its new end.
+
+### Upgrading from 2.5
+
+Back up the database and start 2.6. Everybody stays signed in, and invoices that are out do not change. **New invoices cost more for the same electricity**, so tell your tenants before you send them:
+
+- 2.5 used the prices of November 2023 without VAT for every month. 2.6 uses the prices of the month and adds VAT. 265 kWh in December 2026 were 578,000 VND and are 655,679 VND now.
+- Every lease gets the quota of one household, as before. For students or workers who share a unit, choose **People who share** under **Change the lease**: each person counts for a quarter of a household.
+- A tenant who did not live there the whole month gets that part of the quota.
+- Electricity is no longer rounded to 1,000 VND, so amounts end in single đồng.
+
+Months before December 2023 are refused, because their prices are not in the table.
+
+API clients: `electricityQuota` of a lease is optional. A breakdown can have two lines of one tier if the price changed inside the month.
+
 ### Upgrading from 2.4
 
-Back up the database and start 2.5. Everybody stays signed in, and everything that is there belongs to one landlord. Three things are different:
+Back up the database and start 2.6. Everybody stays signed in, and everything that is there belongs to one landlord. The points under "Upgrading from 2.5" apply as well, and three more things are different:
 
 - The API does not start with `DEMO=true` if a real landlord has an account in that database, or if `ADMIN_EMAIL` is set. Everybody knows the passwords of the demo accounts. Set `DEMO=false`. The database is unchanged until then.
 - A new address in `ADMIN_EMAIL` is another landlord with data of their own. Before, it was a second one for the same buildings.
@@ -105,15 +132,15 @@ Back up the database and start 2.5. Everybody stays signed in, and everything th
 
 ### Upgrading from 2.3
 
-Back up the database and start 2.5. Everybody stays signed in. `/health` answers `503` until the first accounts exist. The points under "Upgrading from 2.4" apply as well.
+Back up the database and start 2.6. Everybody stays signed in. `/health` answers `503` until the first accounts exist. The points under "Upgrading from 2.4" apply as well.
 
 ### Upgrading from 2.2
 
-Back up the database and start 2.5. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
+Back up the database and start 2.6. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
 
 ### Upgrading from 2.1
 
-Back up the database and start 2.5. Two things look different afterwards:
+Back up the database and start 2.6. Two things look different afterwards:
 
 - Transfers that wait in the queue appear in the ledger, on Accounts `1100` and `2190`. Take those that are not rent out with a reason.
 - Every invoice gets a due date, five days after it was issued. Open ones that are older count as overdue at once, but a fee is only charged when somebody presses the button. Set your own number of days under **Building**.
@@ -123,7 +150,7 @@ Back up the database and start 2.5. Two things look different afterwards:
 ### Upgrading from 2.0
 
 1. Back up the database, and set both secrets in `.env`. The published ones are refused, and new ones sign everybody out.
-2. Start 2.5. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
+2. Start 2.6. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
 3. Damage beyond a deposit gets the invoice that 2.0 did not create. If the header still says that the ledger differs from the invoices, payments were lost in 2.0: compare with your bank statement.
 4. Open invoices of units with more than 8 letters and digits keep a code that transfers are not recognised by. Match those by hand.
 5. Tenants chose their unit themselves in 2.0, so their accounts are closed and have no lease after the upgrade. Let in those you know under **Account** and send each of them a new invitation code, which they enter after signing in.
@@ -134,10 +161,10 @@ Back up the database and start 2.5. Two things look different afterwards:
 | Role | Email | Password | Permissions |
 |---|---|---|---|
 | **Landlord** | `landlord@rentledger.dev` | `rentledger123` | Full access: Leases, Deposit Settlements (`2200`), Repayments, Void Reversals, Batch Billing, Building & Bank Account, Audit Logs |
-| **Accountant** | `accountant@rentledger.dev` | `rentledger123` | Issue EVN Bills, Apply Credit (`2100`), Late Fees, Manual Reconciliation Queue, GL CSV Export |
+| **Accountant** | `accountant@rentledger.dev` | `rentledger123` | Issue Bills, Apply Credit (`2100`), Late Fees, Manual Reconciliation Queue, GL CSV Export |
 | **Tenant (P302)** | `tenant@rentledger.dev` | `rentledger123` | Read-only portal for the current lease of `P302` & live VietQR |
 
-Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` security deposits, paid/partial/prorated/EVN Tier-6 invoices, one that is overdue, and 1 seeded `UNMATCHED` bank transfer ready in the Reconciliation Queue) auto-seeds with a balanced Trial Balance on startup.
+Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` security deposits, paid/partial/prorated invoices, one that is overdue, and 1 seeded `UNMATCHED` bank transfer ready in the Reconciliation Queue) auto-seeds with a balanced Trial Balance on startup.
 
 ---
 
@@ -145,9 +172,9 @@ Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` sec
 
 | Layer | Scope | Command | Tests |
 |---|---|---|---|
-| **1: Unit** | Billing, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 16 |
-| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form and changes, reset codes, manual match and undo, repayments, settlement (Vitest) | `make test-web` | 23 |
-| **3: Integration** | Access, separation of landlords on every endpoint, sessions, sign-in limit, reset codes, input, ledger rules of the database, late fees, undo, lease changes, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 76 |
+| **1: Unit** | Billing, electricity prices, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 23 |
+| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form and changes, reset codes, manual match and undo, repayments, settlement, electricity breakdown (Vitest) | `make test-web` | 24 |
+| **3: Integration** | Access, separation of landlords on every endpoint, sessions, sign-in limit, reset codes, input, ledger rules of the database, late fees, undo, lease changes, electricity, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 82 |
 | **4: Stress** | 20 replays of one transfer, 12 partial payments at once | in `make test-java-all` | 2 |
 | **5: Browser** | Docker images + Chromium, from the demo tenant to an account that is closed and a forgotten password | `make up`, then `make test-e2e` | 7 journeys |
 
@@ -175,13 +202,13 @@ What belongs to another landlord answers `404`, like something that does not exi
 | `GET /v1/buildings`, `/v1/buildings/{id}/overview` | Tenant+ (Scoped) | Role-aware building overview (Tenants see only their own lease) |
 | `POST /v1/buildings`, `PUT /v1/buildings/{id}` | Landlord | Set up a building, or change it. A new bank account changes the VietQR of every open invoice |
 | `GET /v1/invoices/{id}` | Tenant+ (Lease Check) | Fetch invoice details (`403` for invoices of other leases) |
-| `POST /v1/invoices` | Accountant+ | Issue EVN monthly invoice + auto-apply Account `2100` credit |
+| `POST /v1/invoices` | Accountant+ | Issue a monthly invoice + auto-apply Account `2100` credit |
 | `POST /v1/buildings/{id}/batch-bill` | Landlord | Batch issue invoices across multiple active leases |
 | `POST /v1/invoices/{id}/apply-credit` | Accountant+ | Offset invoice AR using Tenant Advance Credit (`DR 2100 / CR 1200`) |
 | `POST /v1/invoices/{id}/apply-late-fee` | Accountant+ | Late fee for the days since the due date (`DR 1200 / CR 4300`), or `customFeeVnd` up to the cap; `409` while the invoice is not late |
 | `POST /v1/invoices/{id}/void` | Landlord | Immutable Credit Memo Reversal (`DR 4100/4200/4300 / CR 1200`) |
 | `POST /v1/leases`, `POST /v1/leases/{id}/settle-deposit` | Landlord | Onboard lease + Security Deposit (`2200`) & move-out settlement |
-| `PUT /v1/leases/{id}` | Landlord | Change tenant, people, rent, deposit (books the difference) or meters of an active lease |
+| `PUT /v1/leases/{id}` | Landlord | Change tenant, people, electricity quota, rent, deposit (books the difference) or meters of an active lease |
 | `POST /v1/leases/{id}/repay-credit` | Landlord | Book credit that was paid back (`DR 2100 / CR 1100`) |
 | `POST /v1/webhooks/bank` | HMAC-SHA256 | Bank transfers in the format above; `5xx` means send again |
 | `POST /v1/webhooks/simulate` | Accountant+ (demo mode only) | Books a transfer that no bank sent, with an audit record |

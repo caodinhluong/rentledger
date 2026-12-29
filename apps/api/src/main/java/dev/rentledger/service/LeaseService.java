@@ -1,5 +1,6 @@
 package dev.rentledger.service;
 
+import dev.rentledger.domain.ElectricityQuota;
 import dev.rentledger.domain.VietQrGenerator;
 import dev.rentledger.entity.Building;
 import dev.rentledger.entity.Invoice;
@@ -27,6 +28,7 @@ import java.util.UUID;
 @Service
 public class LeaseService {
 
+    /** Without an electricity quota, as from earlier clients, it is a household. */
     public record CreateLeaseRequest(
             @NotNull UUID buildingId,
             @NotBlank @Size(max = 20) String unitCode,
@@ -36,10 +38,11 @@ public class LeaseService {
             @Positive @Max(1_000_000_000L) long monthlyRentVnd,
             @PositiveOrZero @Max(100_000_000_000L) long securityDepositVnd,
             @PositiveOrZero @Max(99_999_999) int initialElecMeter,
-            @PositiveOrZero @Max(99_999_999) int initialWaterMeter
+            @PositiveOrZero @Max(99_999_999) int initialWaterMeter,
+            ElectricityQuota electricityQuota
     ) {}
 
-    /** The whole contract as it should be. A missing number is refused and does not become 0. */
+    /** The whole contract as it should be. A missing number is refused and does not become 0, a missing quota stays as it is. */
     public record UpdateLeaseRequest(
             @NotBlank @Size(max = 120) String tenantName,
             @Size(max = 30) String tenantPhone,
@@ -49,7 +52,8 @@ public class LeaseService {
             @NotNull @PositiveOrZero @Max(99_999_999) Integer lastElecMeter,
             @NotNull @PositiveOrZero @Max(99_999_999) Integer lastWaterMeter,
             @NotNull Long version,
-            @Size(max = 500) String reason
+            @Size(max = 500) String reason,
+            ElectricityQuota electricityQuota
     ) {}
 
     public record DepositSettlementResult(
@@ -105,6 +109,7 @@ public class LeaseService {
         lease.setOccupants(req.occupants());
         lease.setMonthlyRentVnd(req.monthlyRentVnd());
         lease.setSecurityDepositVnd(req.securityDepositVnd());
+        if (req.electricityQuota() != null) lease.setElectricityQuota(req.electricityQuota());
         lease.setLastElecMeter(req.initialElecMeter());
         lease.setLastWaterMeter(req.initialWaterMeter());
         lease.setActive(true);
@@ -156,6 +161,7 @@ public class LeaseService {
         lease.setOccupants(req.occupants());
         lease.setMonthlyRentVnd(req.monthlyRentVnd());
         lease.setSecurityDepositVnd(req.securityDepositVnd());
+        if (req.electricityQuota() != null) lease.setElectricityQuota(req.electricityQuota());
         lease.setLastElecMeter(req.lastElecMeter());
         lease.setLastWaterMeter(req.lastWaterMeter());
 
@@ -177,7 +183,7 @@ public class LeaseService {
     }
 
     private static String terms(UnitLease l) {
-        return l.getTenantName() + ", " + l.getTenantPhone() + ", people=" + l.getOccupants() + ", rent=" + l.getMonthlyRentVnd()
+        return l.getTenantName() + ", " + l.getTenantPhone() + ", people=" + l.getOccupants() + ", electricity=" + l.getElectricityQuota() + ", rent=" + l.getMonthlyRentVnd()
                 + ", deposit=" + l.getSecurityDepositVnd() + ", meters=" + l.getLastElecMeter() + "/" + l.getLastWaterMeter();
     }
 

@@ -77,7 +77,7 @@ async function run() {
       assert.equal(await field.inputValue(), '', 'Nobody has read the meter yet');
       await field.fill(String(before + used));
     }
-    await page.getByRole('button', { name: /Calculate EVN Tiers, Generate VietQR/i }).click();
+    await page.getByRole('button', { name: /Calculate Electricity Tiers, Generate VietQR/i }).click();
     await page.getByTestId('vietqr-img').waitFor({ timeout: 15_000 });
 
     // Pay 50% Partial (updates QR)
@@ -197,6 +197,7 @@ async function run() {
     await leaseForm.getByLabel('Unit Code').fill(unit);
     await leaseForm.getByLabel('Tenant Name').fill('E2E Tenant');
     await leaseForm.getByLabel('People in the unit').fill('1');
+    await leaseForm.getByLabel('Electricity quota').selectOption('PER_PERSON');
     await leaseForm.getByLabel('Monthly Rent').fill('4500000');
     await leaseForm.getByLabel('Security Deposit').fill('4500000');
     await leaseForm.getByLabel('Electricity meter now').fill('1234');

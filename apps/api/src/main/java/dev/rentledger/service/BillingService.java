@@ -2,6 +2,7 @@ package dev.rentledger.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.rentledger.domain.BillingEngine;
+import dev.rentledger.domain.ElectricityPricing;
 import dev.rentledger.domain.VietQrGenerator;
 import dev.rentledger.entity.Building;
 import dev.rentledger.entity.Invoice;
@@ -37,6 +38,7 @@ public class BillingService {
     private final AuthService authService;
     private final OrganizationGuard guard;
     private final ObjectMapper objectMapper;
+    private final ElectricityTariffs tariffs;
 
     public BillingService(
             BuildingRepository buildingRepo,
@@ -46,7 +48,8 @@ public class BillingService {
             LedgerService ledgerService,
             AuthService authService,
             ObjectMapper objectMapper,
-            OrganizationGuard guard
+            OrganizationGuard guard,
+            ElectricityTariffs tariffs
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseRepo = leaseRepo;
@@ -56,6 +59,7 @@ public class BillingService {
         this.authService = authService;
         this.guard = guard;
         this.objectMapper = objectMapper;
+        this.tariffs = tariffs;
     }
 
     public static final String PERIOD = "20\\d{2}-(0[1-9]|1[0-2])";
@@ -115,19 +119,30 @@ public class BillingService {
         int prevWater = lease.getLastWaterMeter();
         int elecKwh = req.newElecMeter() - prevElec;
         int waterM3 = req.newWaterMeter() - prevWater;
-        int daysInMonth = YearMonth.parse(req.billingPeriod()).lengthOfMonth();
+        YearMonth month = YearMonth.parse(req.billingPeriod());
+        int daysInMonth = month.lengthOfMonth();
         int daysOccupied = req.daysOccupied() != null ? req.daysOccupied() : daysInMonth;
         if (daysOccupied > daysInMonth || (req.daysInMonth() != null && req.daysInMonth() != daysInMonth)) {
             throw new IllegalArgumentException(req.billingPeriod() + " has " + daysInMonth + " days");
+        }
+
+        ElectricityPricing.Bill electricity;
+        if (building.isUseEvnProgressive()) {
+            // ponytail: part of a month is its last days if the tenant has no bill for an earlier month, and its first days if there is one. It only
+            // matters when a price changes inside that month; asking for the dates instead of a number of days would settle it.
+            boolean movedIn = !invoiceRepo.existsByLeaseIdAndKindAndStatusNotAndBillingPeriodLessThan(
+                    lease.getId(), "MONTHLY", "VOIDED", req.billingPeriod());
+            LocalDate first = month.atDay(movedIn ? daysInMonth - daysOccupied + 1 : 1);
+            electricity = tariffs.price(first, first.plusDays(daysOccupied - 1), elecKwh, lease.getElectricityQuota(), lease.getOccupants());
+        } else {
+            electricity = ElectricityPricing.flat(elecKwh, building.getFlatElecPriceVnd());
         }
 
         BillingEngine.InvoiceCalculation calc = BillingEngine.calculateMonthlyBill(
                 lease.getMonthlyRentVnd(),
                 daysOccupied,
                 daysInMonth,
-                elecKwh,
-                building.isUseEvnProgressive(),
-                building.getFlatElecPriceVnd(),
+                electricity,
                 waterM3,
                 building.getWaterPriceVnd(),
                 lease.getOccupants(),
@@ -148,10 +163,12 @@ public class BillingService {
         inv.setRentAmountVnd(calc.rentProratedVnd());
         inv.setPrevElecMeter(prevElec);
         inv.setPrevWaterMeter(prevWater);
-        inv.setElecKwh(calc.electricityKwh());
-        inv.setElecAmountVnd(calc.electricityTotalVnd());
+        inv.setElecKwh(electricity.kwh());
+        inv.setElecAmountVnd(electricity.totalVnd());
+        inv.setElecVatPercent(electricity.vatPercent());
+        inv.setElecVatVnd(electricity.vatVnd());
         try {
-            inv.setElecBreakdownJson(objectMapper.writeValueAsString(calc.electricityTiers()));
+            inv.setElecBreakdownJson(objectMapper.writeValueAsString(electricity.lines()));
         } catch (Exception e) {
             inv.setElecBreakdownJson("[]");
         }
@@ -182,7 +199,7 @@ public class BillingService {
         if (calc.rentProratedVnd() > 0) {
             je.addLine(LedgerService.ACC_RENT_REVENUE, "Rental Revenue", 0L, calc.rentProratedVnd());
         }
-        long utilityAndService = calc.electricityTotalVnd() + calc.waterTotalVnd() + calc.serviceFeeVnd();
+        long utilityAndService = electricity.totalVnd() + calc.waterTotalVnd() + calc.serviceFeeVnd();
         if (utilityAndService > 0) {
             je.addLine(LedgerService.ACC_UTILITY_REVENUE, "Utility & Service Revenue", 0L, utilityAndService);
         }

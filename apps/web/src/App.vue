@@ -22,11 +22,12 @@ import {
   UserCog,
   Zap,
 } from 'lucide-vue-next';
-import { api, canRole, daysInMonth, formatVnd, type TierBreakdown } from './api';
+import { api, canRole, daysInMonth, formatVnd } from './api';
 import { useRentStore } from './stores/rentStore';
 import AuthGate from './components/AuthGate.vue';
 import ReconciliationQueue from './components/ReconciliationQueue.vue';
 import LeasesDepositView from './components/LeasesDepositView.vue';
+import ElectricityBreakdown from './components/ElectricityBreakdown.vue';
 import FirstSteps from './components/FirstSteps.vue';
 import BuildingForm from './components/BuildingForm.vue';
 import AccountPanel from './components/AccountPanel.vue';
@@ -105,16 +106,6 @@ function selectLeaseForForm(leaseId: string) {
   formElecMeter.value = '';
   formWaterMeter.value = '';
 }
-
-const elecTiers = computed<TierBreakdown[]>(() => {
-  const raw = store.selectedInvoice?.elecBreakdownJson;
-  if (!raw) return [];
-  try {
-    return JSON.parse(raw) as TierBreakdown[];
-  } catch {
-    return [];
-  }
-});
 
 async function runSim(mode: 'exact' | 'partial' | 'overpay' | 'unmatched' | 'replay') {
   busy.value = true;
@@ -252,7 +243,7 @@ async function submitNewInvoice() {
             <div class="flex items-center gap-2">
               <span class="font-semibold tracking-tight text-white">RentLedger</span>
               <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                v2.5
+                v2.6
               </span>
               <span
                 v-if="store.user.role === 'TENANT'"
@@ -263,7 +254,7 @@ async function submitNewInvoice() {
               </span>
             </div>
             <p class="text-[11px] text-slate-400">
-              EVN 6-Tier Billing · EMVCo VietQR · 8-Account Double-Entry Ledger
+              Progressive Electricity Billing · EMVCo VietQR · 8-Account Double-Entry Ledger
             </p>
           </div>
         </div>
@@ -518,7 +509,7 @@ async function submitNewInvoice() {
             </div>
           </div>
 
-          <!-- Right: Live VietQR + EVN 6-Tier Breakdown + FinTech Operations -->
+          <!-- Right: Live VietQR + Electricity Breakdown + FinTech Operations -->
           <div v-if="store.selectedInvoice" class="lg:col-span-6 space-y-4">
             <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
               <div class="flex flex-wrap items-start justify-between gap-4">
@@ -546,7 +537,7 @@ async function submitNewInvoice() {
                       <span class="font-mono">{{ formatVnd(store.selectedInvoice.rentAmountVnd) }}</span>
                     </div>
                     <div class="flex justify-between">
-                      <span class="text-slate-400">Electricity ({{ store.selectedInvoice.elecKwh }} kWh EVN)</span>
+                      <span class="text-slate-400">Electricity ({{ store.selectedInvoice.elecKwh }} kWh)</span>
                       <span class="font-mono">{{ formatVnd(store.selectedInvoice.elecAmountVnd) }}</span>
                     </div>
                     <div class="flex justify-between">
@@ -684,32 +675,7 @@ async function submitNewInvoice() {
               </div>
             </div>
 
-            <!-- EVN 6-Tier Breakdown -->
-            <div class="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
-              <div class="border-b border-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-300">
-                EVN 6-Tier Progressive Electricity Breakdown ({{ store.selectedInvoice.elecKwh }} kWh)
-              </div>
-              <table class="w-full text-left text-xs">
-                <thead class="bg-slate-950/60 font-mono text-[10px] uppercase text-slate-500">
-                  <tr>
-                    <th class="px-4 py-2">Tier</th>
-                    <th class="px-2 py-2">Range</th>
-                    <th class="px-2 py-2 text-right">kWh</th>
-                    <th class="px-2 py-2 text-right">Rate</th>
-                    <th class="px-4 py-2 text-right">Subtotal</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-800/70 font-mono">
-                  <tr v-for="t in elecTiers" :key="t.tier">
-                    <td class="px-4 py-1.5 text-slate-400">Bậc {{ t.tier }}</td>
-                    <td class="px-2 py-1.5 text-slate-300">{{ t.rangeLabel }}</td>
-                    <td class="px-2 py-1.5 text-right">{{ t.kwhUsed }}</td>
-                    <td class="px-2 py-1.5 text-right text-slate-400">{{ formatVnd(t.unitPriceVnd) }}</td>
-                    <td class="px-4 py-1.5 text-right text-emerald-300">{{ formatVnd(t.subtotalVnd) }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            <ElectricityBreakdown :invoice="store.selectedInvoice" />
           </div>
         </section>
 
@@ -842,7 +808,7 @@ async function submitNewInvoice() {
         <!-- TAB 5: ISSUE NEW MONTHLY INVOICE -->
         <section v-if="activeTab === 'issue' && isAccountant" class="max-w-xl rounded-xl border border-slate-800 bg-slate-900/60 p-6 space-y-4">
           <h3 class="text-sm font-semibold text-white">
-            Issue Monthly Invoice (EVN 6-Tier + Proration + Auto-Credit 2100 + VietQR)
+            Issue Monthly Invoice (Electricity Tiers + Proration + Auto-Credit 2100 + VietQR)
           </h3>
           <form class="space-y-3 text-xs" @submit.prevent="submitNewInvoice()">
             <div>
@@ -891,7 +857,7 @@ async function submitNewInvoice() {
               :disabled="busy"
               class="w-full rounded-lg bg-emerald-500 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
-              Calculate EVN Tiers, Generate VietQR &amp; Post Ledger Entry
+              Calculate Electricity Tiers, Generate VietQR &amp; Post Ledger Entry
             </button>
             <p v-if="issueMessage" class="font-mono text-emerald-300">{{ issueMessage }}</p>
           </form>

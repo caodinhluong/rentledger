@@ -94,6 +94,14 @@ class MigrationIT {
     }
 
     @Test
+    void billsAndLeasesKeepTheElectricityTheyHad() {
+        upgrade();
+        assertThat(jdbc.queryForList("SELECT DISTINCT elec_vat_vnd || ' ' || coalesce(elec_vat_percent::text, 'none') || ' ' || total_amount_vnd FROM invoices", String.class))
+                .containsExactly("0 none 100");
+        assertThat(jdbc.queryForList("SELECT electricity_quota FROM unit_leases", String.class)).containsExactly("HOUSEHOLD");
+    }
+
+    @Test
     void everythingThatWasThereBelongsToOneLandlord() {
         upgrade();
         assertThat(jdbc.queryForList("""

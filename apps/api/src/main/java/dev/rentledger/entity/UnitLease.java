@@ -1,5 +1,6 @@
 package dev.rentledger.entity;
 
+import dev.rentledger.domain.ElectricityQuota;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.UUID;
@@ -29,6 +30,10 @@ public class UnitLease {
 
     @Column(nullable = false)
     private int occupants = 1;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "electricity_quota", nullable = false)
+    private ElectricityQuota electricityQuota = ElectricityQuota.HOUSEHOLD;
 
     @Column(name = "monthly_rent_vnd", nullable = false)
     private long monthlyRentVnd;
@@ -69,6 +74,8 @@ public class UnitLease {
     public void setTenantPhone(String tenantPhone) { this.tenantPhone = tenantPhone; }
     public int getOccupants() { return occupants; }
     public void setOccupants(int occupants) { this.occupants = occupants; }
+    public ElectricityQuota getElectricityQuota() { return electricityQuota; }
+    public void setElectricityQuota(ElectricityQuota electricityQuota) { this.electricityQuota = electricityQuota; }
     public long getMonthlyRentVnd() { return monthlyRentVnd; }
     public void setMonthlyRentVnd(long monthlyRentVnd) { this.monthlyRentVnd = monthlyRentVnd; }
     public long getSecurityDepositVnd() { return securityDepositVnd; }

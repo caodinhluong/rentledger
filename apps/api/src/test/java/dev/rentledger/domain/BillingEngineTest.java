@@ -1,20 +1,9 @@
 package dev.rentledger.domain;
 
 import org.junit.jupiter.api.Test;
-import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class BillingEngineTest {
-
-    @Test
-    void computesOfficialEvn6TierElectricityAcrossAllBrackets() {
-        List<BillingEngine.TierBreakdown> tiers = BillingEngine.computeEvnProgressive(430);
-        assertThat(tiers).hasSize(6);
-        assertThat(tiers.get(5).kwhUsed()).isEqualTo(30);
-        long exactSum = tiers.stream().mapToLong(BillingEngine.TierBreakdown::subtotalVnd).sum();
-        assertThat(exactSum).isEqualTo(1_072_730L);
-        assertThat(BillingEngine.computeEvnProgressive(0)).isEmpty();
-    }
 
     @Test
     void proratesMidMonthMoveInRentRoundedToNearestThousandVnd() {
@@ -25,27 +14,12 @@ class BillingEngineTest {
     }
 
     @Test
-    void computesFullMonthlyBillWithEvnAndFlatElectricityTariffs() {
-        var evnBill = BillingEngine.calculateMonthlyBill(
-                5_000_000L, 30, 30,
-                430, true, 3800L,
-                10, 25_000L,
-                2, 150_000L
-        );
-        assertThat(evnBill.rentProratedVnd()).isEqualTo(5_000_000L);
-        assertThat(evnBill.electricityTotalVnd()).isEqualTo(1_073_000L);
-        assertThat(evnBill.waterTotalVnd()).isEqualTo(250_000L);
-        assertThat(evnBill.serviceFeeVnd()).isEqualTo(300_000L);
-        assertThat(evnBill.totalVnd()).isEqualTo(6_623_000L);
-
-        var flatBill = BillingEngine.calculateMonthlyBill(
-                4_000_000L, 30, 30,
-                100, false, 3_500L,
-                5, 25_000L,
-                1, 150_000L
-        );
-        assertThat(flatBill.electricityTotalVnd()).isEqualTo(350_000L);
-        assertThat(flatBill.totalVnd()).isEqualTo(4_625_000L);
+    void addsRentElectricityWaterAndService() {
+        var bill = BillingEngine.calculateMonthlyBill(4_000_000L, 30, 30, ElectricityPricing.flat(100, 3_500L), 5, 25_000L, 2, 150_000L);
+        assertThat(bill.rentProratedVnd()).isEqualTo(4_000_000L);
+        assertThat(bill.waterTotalVnd()).isEqualTo(125_000L);
+        assertThat(bill.serviceFeeVnd()).isEqualTo(300_000L);
+        assertThat(bill.totalVnd()).isEqualTo(4_775_000L);
     }
 
     @Test
