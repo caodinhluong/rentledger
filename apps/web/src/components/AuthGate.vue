@@ -90,7 +90,7 @@ async function handleSubmit() {
               <div class="flex items-center gap-2">
                 <span class="text-lg font-bold text-white">RentLedger</span>
                 <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                  v2.5
+                  v2.6
                 </span>
               </div>
               <p class="text-[11px] text-slate-400">
@@ -100,7 +100,7 @@ async function handleSubmit() {
           </div>
           <p class="text-xs text-slate-400 leading-relaxed">
             8-account immutable double-entry ledger (`1100` Cash · `1200` AR · `2100` Advance Credit · `2190` Unidentified ·
-            `2200` Security Deposit · `4100/4200/4300` Revenue), EVN 6-tier electricity, and idempotent bank reconciliation.
+            `2200` Security Deposit · `4100/4200/4300` Revenue), progressive electricity prices of the state with VAT, and idempotent bank reconciliation.
           </p>
         </div>
 

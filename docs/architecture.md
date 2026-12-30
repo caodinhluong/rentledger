@@ -105,7 +105,7 @@
 **Context:** Hibernate created the tables, with one foreign key and no other rule. "Immutable" was a habit. The trial balance only proves that each entry is balanced, not that the entries match the invoices.
 
 **Decision:**
-- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, `V6` the reset codes of ADR-16, `V7` the landlords and bank accounts of ADR-18, and Hibernate only validates.
+- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, `V6` the reset codes of ADR-16, `V7` the landlords and bank accounts of ADR-18, `V8` the electricity prices of ADR-19, and Hibernate only validates.
 - Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on entries, lines and the audit trail, entries whose debits and credits differ when the transaction ends, and lines added to an entry later. The application still connects as owner of the tables, so this stops mistakes, not somebody who has the database password.
 - Partial unique indexes allow one active lease per unit and one monthly invoice per lease and month, also when two requests arrive at once.
 - `GET /v1/buildings/{id}/ledger-integrity` compares `1200` with what invoices still ask for, `2100` with tenant credit, `2190` with the transfers that wait and `2200` with deposits, in one statement. The web app shows the result next to the trial balance.
@@ -224,3 +224,19 @@
 - The webhook does not name the bank of the receiving account, so two landlords cannot have the same number at two banks.
 - The application checks, not the database. Row-level security would be a second layer, if one server ever holds landlords who do not know its owner.
 - There is one webhook secret for the server. Landlords who connect their own bank need one each.
+
+---
+
+## ADR-19: Electricity Costs What the State Says for That Month
+
+**Context:** Six prices from November 2023 were in the code. The state changed them three times since, the last time to five tiers, and publishes them before VAT, which was missing. Every unit got the quota of a household, also for 18 days or for one student. The bill rounded electricity to 1,000 VND, so the tiers did not add up to it.
+
+**Decision:**
+- `electricity_prices` holds the tiers of each decision with its first day, `electricity_vat` the rates. A bill takes what counted on its days. A month before the first known price is refused, not guessed. All landlords share these tables, and only the operator writes to them, because a wrong price would hit everybody.
+- If a price changes inside a billed month, use and quota are split by days, as article 12 clause 8 of Circular 60/2025/TT-BCT says for meters without remote reading. The VAT is the one of the last billed day.
+- `unit_leases.electricity_quota` follows clause 5: `HOUSEHOLD` (a family, one quota), `PER_PERSON` (students and workers who share, a quarter each), `UNDECLARED` (everything at the price of 101 to 200 kWh). Existing leases stay at one household.
+- Part of a month gets that part of each tier. Limits go to the nearest kWh. The circular asks for the actual days and says nothing about rounding.
+- No rounding to 1,000 VND: the total could end above the bill of the power company, which the circular forbids. `elec_amount_vnd` contains the VAT, `elec_vat_vnd` says how much, and lines plus VAT are the amount.
+- Bills keep the lines they were made with. Nothing recalculates them, so new prices never change an old bill.
+
+**Limits:** More than four people who share count linearly (five are 1¼), which the circular does not spell out. The app asks for a number of days and not for dates: it takes the last days of the month if the lease has no bill for an earlier one, and else the first days, which only matters if a price changes in that month. VAT goes through as a cost in `4200`; RentLedger is no tax invoice.

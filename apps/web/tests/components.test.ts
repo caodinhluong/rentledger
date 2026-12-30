@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import AuthGate from '../src/components/AuthGate.vue';
 import ReconciliationQueue from '../src/components/ReconciliationQueue.vue';
 import LeasesDepositView from '../src/components/LeasesDepositView.vue';
+import ElectricityBreakdown from '../src/components/ElectricityBreakdown.vue';
 import FirstSteps from '../src/components/FirstSteps.vue';
 import BuildingForm from '../src/components/BuildingForm.vue';
 import AccountPanel from '../src/components/AccountPanel.vue';
@@ -28,6 +29,7 @@ const SAMPLE_LEASE: LeaseItem = {
   lastElecMeter: 2030,
   lastWaterMeter: 108,
   creditBalanceVnd: 300_000,
+  electricityQuota: 'HOUSEHOLD',
   active: true,
   status: 'ACTIVE',
   settledAt: null,
@@ -48,6 +50,8 @@ const SAMPLE_INVOICE: InvoiceItem = {
   rentAmountVnd: 5_000_000,
   elecKwh: 430,
   elecAmountVnd: 1_073_000,
+  elecVatVnd: 0,
+  elecVatPercent: null,
   elecBreakdownJson: '[]',
   waterM3: 13,
   waterAmountVnd: 325_000,
@@ -165,6 +169,8 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     await wrapper.findAll('button').find((b) => b.text() === 'Change the lease')!.trigger('click');
     const form = wrapper.get('[data-testid="lease-change-form"]');
     expect(form.findAll<HTMLInputElement>('input').map((i) => i.element.value)).toEqual(['Vu Thi Mai Anh', '0988000106', '2', '5000000', '5000000', '2030', '108']);
+    expect(form.get('select').element.value).toBe('HOUSEHOLD');
+    await form.get('select').setValue('PER_PERSON');
     await form.findAll('input')[3]!.setValue('5500000');
     expect(form.text()).not.toContain('Why the deposit');
     await form.findAll('input')[4]!.setValue('5500000');
@@ -177,6 +183,7 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
         tenantName: 'Vu Thi Mai Anh',
         tenantPhone: '0988000106',
         occupants: 2,
+        electricityQuota: 'PER_PERSON',
         monthlyRentVnd: 5_500_000,
         securityDepositVnd: 5_500_000,
         lastElecMeter: 2030,
@@ -223,6 +230,9 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     expect(inputs.filter((i) => !i.element.required)).toHaveLength(1); // the phone
     const typed = ['P7', 'Lan', '', '3', '2500000', '0', '1234', '56'];
     for (const [i, value] of typed.entries()) await inputs[i]!.setValue(value);
+    const quota = wrapper.get('select');
+    expect([quota.element.value, quota.element.required]).toEqual(['', true]);
+    await quota.setValue('UNDECLARED');
     await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(sent(fetchMock)).toEqual({
@@ -233,6 +243,7 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
         tenantName: 'Lan',
         tenantPhone: '',
         occupants: 3,
+        electricityQuota: 'UNDECLARED',
         monthlyRentVnd: 2_500_000,
         securityDepositVnd: 0,
         initialElecMeter: 1234,
@@ -240,6 +251,24 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
       },
     });
     expect(inputs.map((i) => i.element.value)).toEqual(Array(8).fill(''));
+  });
+
+  it('shows how the electricity adds up, with the VAT or with the rounding of earlier bills', () => {
+    const tier = (tier: number, kwhUsed: number, unitPriceVnd: number, decision?: string) => ({ tier, rangeLabel: 'x', kwhUsed, unitPriceVnd, subtotalVnd: kwhUsed * unitPriceVnd, decision });
+    const rows = (invoice: Partial<InvoiceItem>, tiers: unknown) =>
+      mount(ElectricityBreakdown, { props: { invoice: { ...SAMPLE_INVOICE, elecBreakdownJson: JSON.stringify(tiers), ...invoice } } });
+    const amounts = (w: ReturnType<typeof rows>) => w.findAll('tr td:last-child').map((c) => c.text().replace(/\D/g, ''));
+
+    const now = rows({ elecKwh: 265, elecAmountVnd: 655_679, elecVatVnd: 48_569, elecVatPercent: 8 }, [tier(1, 100, 1901, '2892/QĐ-BCT'), tier(2, 100, 2289, '2892/QĐ-BCT'), tier(3, 65, 2894, '2892/QĐ-BCT')]);
+    expect(amounts(now)).toEqual(['190100', '228900', '188110', '48569', '655679']);
+    expect(now.text()).toContain('state prices of 2892/QĐ-BCT');
+    expect(now.text()).toContain('VAT 8%');
+    expect(now.text()).not.toContain('Rounding');
+
+    const before = rows({ elecKwh: 265, elecAmountVnd: 578_000 }, [tier(1, 50, 1806), tier(2, 50, 1866), tier(3, 100, 2167), tier(4, 65, 2729)]);
+    expect(amounts(before)).toEqual(['90300', '93300', '216700', '177385', '315', '578000']);
+    expect(before.text()).toContain('Rounding');
+    expect(before.text()).not.toContain('VAT');
   });
 
   it('books credit that went back to a tenant who has left', async () => {

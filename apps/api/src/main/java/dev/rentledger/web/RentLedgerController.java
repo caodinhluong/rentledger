@@ -97,7 +97,7 @@ public class RentLedgerController {
         buildingRepo.count(); // fails without the database
         // The first accounts are created after the port is open. Until then nobody can sign in
         boolean ready = availability.getReadinessState() == ReadinessState.ACCEPTING_TRAFFIC;
-        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.5.0", "service", "rentledger-api", "demo", props.isDemo()));
+        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.6.0", "service", "rentledger-api", "demo", props.isDemo()));
     }
 
     @GetMapping("/v1/buildings")

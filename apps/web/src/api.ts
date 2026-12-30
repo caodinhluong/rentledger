@@ -68,6 +68,9 @@ export interface BuildingItem {
   paymentTermDays: number;
 }
 
+/** How much of the cheap electricity tiers the unit gets: a family all of it, people who share a quarter each, nobody registered none. */
+export type ElectricityQuota = 'HOUSEHOLD' | 'PER_PERSON' | 'UNDECLARED';
+
 export interface LeaseItem {
   id: string;
   buildingId: string;
@@ -75,6 +78,7 @@ export interface LeaseItem {
   tenantName: string;
   tenantPhone: string;
   occupants: number;
+  electricityQuota: ElectricityQuota;
   monthlyRentVnd: number;
   securityDepositVnd: number;
   lastElecMeter: number;
@@ -92,6 +96,8 @@ export interface TierBreakdown {
   kwhUsed: number;
   unitPriceVnd: number;
   subtotalVnd: number;
+  /** The decision that set the price. Missing at a flat price and on bills from before 2.6. */
+  decision?: string | null;
 }
 
 export interface InvoiceItem {
@@ -107,7 +113,11 @@ export interface InvoiceItem {
   daysInMonth: number;
   rentAmountVnd: number;
   elecKwh: number;
+  /** With the VAT. */
   elecAmountVnd: number;
+  elecVatVnd: number;
+  /** Null at a flat price and on bills from before 2.6. */
+  elecVatPercent: number | null;
   elecBreakdownJson: string;
   waterM3: number;
   waterAmountVnd: number;
@@ -174,6 +184,7 @@ export interface NewLease {
   tenantName: string;
   tenantPhone: string;
   occupants: number;
+  electricityQuota: ElectricityQuota;
   monthlyRentVnd: number;
   securityDepositVnd: number;
   initialElecMeter: number;
@@ -183,7 +194,7 @@ export interface NewLease {
 /** The contract as it should be. `reason` is needed for another deposit or another meter reading. */
 export type LeaseChange = Pick<
   LeaseItem,
-  'tenantName' | 'tenantPhone' | 'occupants' | 'monthlyRentVnd' | 'securityDepositVnd' | 'lastElecMeter' | 'lastWaterMeter'
+  'tenantName' | 'tenantPhone' | 'occupants' | 'electricityQuota' | 'monthlyRentVnd' | 'securityDepositVnd' | 'lastElecMeter' | 'lastWaterMeter'
 > & { version: number; reason: string };
 
 export interface ResetCode {

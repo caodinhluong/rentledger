@@ -66,6 +66,13 @@ public class Invoice {
     @Column(name = "elec_amount_vnd", nullable = false)
     private long elecAmountVnd;
 
+    /** Part of {@link #elecAmountVnd}. No percent: a flat price, or a bill from before VAT was charged. */
+    @Column(name = "elec_vat_vnd", nullable = false)
+    private long elecVatVnd = 0L;
+
+    @Column(name = "elec_vat_percent")
+    private Integer elecVatPercent;
+
     @Column(name = "elec_breakdown_json", columnDefinition = "TEXT", nullable = false)
     private String elecBreakdownJson = "[]";
 
@@ -199,6 +206,10 @@ public class Invoice {
     public void setPrevWaterMeter(int prevWaterMeter) { this.prevWaterMeter = prevWaterMeter; }
     public int getElecKwh() { return elecKwh; }
     public void setElecKwh(int elecKwh) { this.elecKwh = elecKwh; }
+    public long getElecVatVnd() { return elecVatVnd; }
+    public void setElecVatVnd(long elecVatVnd) { this.elecVatVnd = elecVatVnd; }
+    public Integer getElecVatPercent() { return elecVatPercent; }
+    public void setElecVatPercent(Integer elecVatPercent) { this.elecVatPercent = elecVatPercent; }
     public long getElecAmountVnd() { return elecAmountVnd; }
     public void setElecAmountVnd(long elecAmountVnd) { this.elecAmountVnd = elecAmountVnd; }
     public String getElecBreakdownJson() { return elecBreakdownJson; }

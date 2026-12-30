@@ -1,5 +1,6 @@
 package dev.rentledger.service;
 
+import dev.rentledger.domain.ElectricityQuota;
 import dev.rentledger.entity.Building;
 import dev.rentledger.entity.Invoice;
 import dev.rentledger.entity.UnitLease;
@@ -100,7 +101,8 @@ public class DemoSeeder implements ApplicationRunner {
                     r.rent(),
                     r.deposit(),
                     r.prevE(),
-                    r.prevW()
+                    r.prevW(),
+                    r.occ() == 1 ? ElectricityQuota.PER_PERSON : ElectricityQuota.HOUSEHOLD
             ), system);
 
             Invoice inv = billingService.issueMonthlyInvoice(new BillingService.IssueInvoiceRequest(

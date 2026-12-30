@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import { DoorOpen, Pencil, PlusCircle, ShieldCheck, Undo2, UserPlus } from 'lucide-vue-next';
-import { api, canRole, formatVnd, type InvoiceItem, type LeaseChange, type LeaseItem, type NewLease, type UserRole } from '../api';
+import { api, canRole, formatVnd, type ElectricityQuota, type InvoiceItem, type LeaseChange, type LeaseItem, type NewLease, type UserRole } from '../api';
 
 const props = defineProps<{
   buildingId: string;
@@ -21,11 +21,17 @@ const leaseFields = [
   { key: 'tenantName', label: 'Tenant Name', type: 'text', maxlength: 120 },
   { key: 'tenantPhone', label: 'Tenant Phone (optional)', type: 'tel', maxlength: 30, optional: true },
   { key: 'occupants', label: 'People in the unit', type: 'number', min: 1, max: 50 },
+  { key: 'electricityQuota', label: 'Electricity quota', type: 'quota' },
   { key: 'monthlyRentVnd', label: 'Monthly Rent (VND)', type: 'number', min: 1 },
   { key: 'securityDepositVnd', label: 'Security Deposit (2200)', type: 'number', min: 0 },
   { key: 'initialElecMeter', label: 'Electricity meter now (kWh)', type: 'number', min: 0 },
   { key: 'initialWaterMeter', label: 'Water meter now (m³)', type: 'number', min: 0 },
 ] as const;
+const quotas: Array<{ value: ElectricityQuota; label: string }> = [
+  { value: 'HOUSEHOLD', label: 'A family: one household' },
+  { value: 'PER_PERSON', label: 'People who share: ¼ household each' },
+  { value: 'UNDECLARED', label: 'Not registered: all at the 101 - 200 kWh price' },
+];
 type LeaseForm = Record<(typeof leaseFields)[number]['key'], string | number>;
 /** Empty, so that nothing goes into a contract that nobody typed. */
 const emptyLease = () => Object.fromEntries(leaseFields.map((f) => [f.key, ''])) as LeaseForm;
@@ -33,7 +39,7 @@ const newLease = ref(emptyLease());
 
 // Change of a lease
 const changeFields = [
-  ...leaseFields.filter((f) => ['tenantName', 'tenantPhone', 'occupants', 'monthlyRentVnd', 'securityDepositVnd'].includes(f.key)),
+  ...leaseFields.filter((f) => ['tenantName', 'tenantPhone', 'occupants', 'electricityQuota', 'monthlyRentVnd', 'securityDepositVnd'].includes(f.key)),
   { key: 'lastElecMeter', label: 'Electricity meter at the last bill (kWh)', type: 'number', min: 0 },
   { key: 'lastWaterMeter', label: 'Water meter at the last bill (m³)', type: 'number', min: 0 },
 ] as Array<{ key: Exclude<keyof LeaseChange, 'version' | 'reason'>; label: string; type: string; min?: number; max?: number; maxlength?: number; optional?: boolean }>;
@@ -45,8 +51,8 @@ const needsReason = computed(() =>
 );
 
 function startChange(lease: LeaseItem) {
-  const { tenantName, tenantPhone, occupants, monthlyRentVnd, securityDepositVnd, lastElecMeter, lastWaterMeter, version } = lease;
-  change.value = { tenantName, tenantPhone: tenantPhone ?? '', occupants, monthlyRentVnd, securityDepositVnd, lastElecMeter, lastWaterMeter, version, reason: '' };
+  const { tenantName, tenantPhone, occupants, electricityQuota, monthlyRentVnd, securityDepositVnd, lastElecMeter, lastWaterMeter, version } = lease;
+  change.value = { tenantName, tenantPhone: tenantPhone ?? '', occupants, electricityQuota, monthlyRentVnd, securityDepositVnd, lastElecMeter, lastWaterMeter, version, reason: '' };
   changing.value = lease;
 }
 
@@ -57,7 +63,7 @@ async function confirmChange() {
   notice.value = '';
   try {
     const { lease } = await api.updateLease(changing.value.id, change.value);
-    notice.value = `Changed ${lease.unitCode}. Rent and people count from the next invoice on.`;
+    notice.value = `Changed ${lease.unitCode}. Rent, people and electricity quota count from the next invoice on.`;
     changing.value = null;
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'The lease was not changed';
@@ -276,6 +282,10 @@ async function confirmRepayment() {
             <span>{{ formatVnd(l.creditBalanceVnd) }}</span>
           </div>
           <div class="flex justify-between text-slate-400">
+            <span class="font-sans">Electricity quota</span>
+            <span class="font-sans">{{ quotas.find((q) => q.value === l.electricityQuota)?.label }}</span>
+          </div>
+          <div class="flex justify-between text-slate-400">
             <span class="font-sans">Meters</span>
             <span>{{ l.lastElecMeter }} kWh · {{ l.lastWaterMeter }} m³</span>
           </div>
@@ -351,7 +361,7 @@ async function confirmRepayment() {
     >
       <h3 class="text-sm font-semibold text-white">Change the lease of {{ changing.unitCode }} ({{ changing.tenantName }})</h3>
       <p class="text-slate-400">
-        Rent and people count from the next invoice on. Invoices that are out stay as they are. Another deposit is booked as money received or paid
+        Rent, people and electricity quota count from the next invoice on. Invoices that are out stay as they are. Another deposit is booked as money received or paid
         back (1100 / 2200). Change a meter to correct the first reading, or to enter where a new meter starts. If a wrong reading is on a bill, void the bill
         instead: that takes the meters back.
       </p>
@@ -359,6 +369,10 @@ async function confirmRepayment() {
         <label v-for="f in changeFields" :key="f.key" class="block space-y-1 text-slate-400">
           <span>{{ f.label }}</span>
           <input v-if="f.type === 'number'" v-model.number="change[f.key]" required type="number" :min="f.min" :max="f.max" :class="[INPUT, 'font-mono']" />
+          <select v-else-if="f.type === 'quota'" v-model="change.electricityQuota" required :class="INPUT">
+            <option value="" disabled>Please choose</option>
+            <option v-for="q in quotas" :key="q.value" :value="q.value">{{ q.label }}</option>
+          </select>
           <input v-else v-model.trim="change[f.key]" :required="!f.optional" :type="f.type" :maxlength="f.maxlength" :class="INPUT" />
         </label>
         <label v-if="needsReason" class="col-span-2 block space-y-1 text-amber-200">
@@ -466,6 +480,10 @@ async function confirmRepayment() {
             :max="'max' in f ? f.max : undefined"
             :class="[INPUT, 'font-mono']"
           />
+          <select v-else-if="f.type === 'quota'" v-model="newLease.electricityQuota" required :class="INPUT">
+            <option value="" disabled>Please choose</option>
+            <option v-for="q in quotas" :key="q.value" :value="q.value">{{ q.label }}</option>
+          </select>
           <input v-else v-model.trim="newLease[f.key]" :required="!('optional' in f)" :type="f.type" :maxlength="f.maxlength" :class="INPUT" />
         </label>
       </div>

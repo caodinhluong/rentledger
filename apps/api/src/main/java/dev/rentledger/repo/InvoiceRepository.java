@@ -18,6 +18,8 @@ public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
 
     boolean existsByLeaseIdAndKindAndStatusNotAndIssuedAtAfter(UUID leaseId, String kind, String status, Instant issuedAt);
 
+    boolean existsByLeaseIdAndKindAndStatusNotAndBillingPeriodLessThan(UUID leaseId, String kind, String status, String billingPeriod);
+
     boolean existsByLeaseIdAndBillingPeriodAndKindAndStatusNot(UUID leaseId, String billingPeriod, String kind, String status);
 
     @Query("SELECT i.leaseId FROM Invoice i WHERE i.id = :id")
