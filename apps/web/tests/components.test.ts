@@ -302,10 +302,16 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
 
   it('puts a transfer back in the queue with a reason, and only for a landlord', async () => {
     const event = { ...SAMPLE_UNMATCHED, outcome: 'RECONCILED_OVERPAID', overpaymentVnd: 200_000 };
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer({ events: [event], event }));
+    const surplus = [
+      { transferId: 'wh-1', externalTxId: 'FT202612UNM01', matchedInvoiceId: 'inv-1', matchedReference: 'RL202612P302ABCD', paidInvoiceId: 'inv-2', paidReference: 'RL202701P302BBBB', amountVnd: 150_000 },
+      { transferId: 'wh-2', externalTxId: 'FT2', matchedInvoiceId: 'inv-3', matchedReference: 'RL202611P302CCCC', paidInvoiceId: 'inv-1', paidReference: 'RL202612P302ABCD', amountVnd: 70_000 },
+    ];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer({ events: [event], surplus, event }));
     const staff = mount(InvoiceTransfers, { props: { invoice: SAMPLE_INVOICE, userRole: 'ACCOUNTANT' } });
     await flushPromises();
     expect(staff.text()).toContain('FT202612UNM01');
+    expect(staff.text()).toMatch(/150\.000\s₫ paid RL202701P302BBBB\s*50\.000\s₫ became credit/);
+    expect(staff.text()).toMatch(/FT2\s*70\.000\s₫\s*left over from RL202611P302CCCC/);
     expect(staff.find('button').exists()).toBe(false);
     const wrapper = mount(InvoiceTransfers, { props: { invoice: SAMPLE_INVOICE, userRole: 'LANDLORD' } });
     await flushPromises();
@@ -514,7 +520,7 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
   });
 
   it('suggests an invoice, also of another building, and only a person chooses it', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ externalTxId: 'FT1', extractedRefCode: 'RL1', appliedToInvoiceVnd: 1, overpaymentCreditedVnd: 0 }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ externalTxId: 'FT1', extractedRefCode: 'RL1', appliedToInvoiceVnd: 1, overpaymentCreditedVnd: 0, surplusPaidVnd: 0 }));
     const suggestion = { invoiceId: 'inv-9', buildingName: 'House B', unitCode: 'B9', tenantName: 'Le Van Tam', referenceCode: 'RL202612B9ABCD', amountDueVnd: 1_200_000, signs: ['NAME' as const, 'AMOUNT' as const] };
     const props = { unmatched: [SAMPLE_UNMATCHED], invoices: [SAMPLE_INVOICE], suggestions: { 'wh-1': [suggestion] } };
     const wrapper = mount(ReconciliationQueue, { props });
@@ -542,7 +548,8 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
           extractedRefCode: 'RL202612P302ABCD',
           invoiceStatus: 'PARTIALLY_PAID',
           appliedToInvoiceVnd: 1_200_000,
-          overpaymentCreditedVnd: 0,
+          overpaymentCreditedVnd: 200_000,
+          surplusPaidVnd: 150_000,
           remainingDueVnd: 498_000,
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -567,7 +574,7 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
       expect.stringContaining('/v1/webhooks/wh-1/manual-match'),
       expect.objectContaining({ method: 'POST' }),
     );
-    expect(wrapper.get('[data-testid="manual-match-notice"]').text()).toContain('RL202612P302ABCD');
+    expect(wrapper.get('[data-testid="manual-match-notice"]').text()).toMatch(/RL202612P302ABCD .*other open invoices 150\.000\s₫, credit 50\.000\s₫/);
     expect(wrapper.emitted('matched')).toBeTruthy();
   });
 

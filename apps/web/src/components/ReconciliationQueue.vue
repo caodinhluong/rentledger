@@ -42,7 +42,7 @@ async function handleMatch(eventId: string) {
   notice.value = '';
   try {
     const res = await api.manualMatchWebhook(eventId, invoiceId);
-    notice.value = `Manually reconciled ${res.externalTxId} -> ${res.extractedRefCode} (applied ${formatVnd(res.appliedToInvoiceVnd)}, credit ${formatVnd(res.overpaymentCreditedVnd)}).`;
+    notice.value = `Manually reconciled ${res.externalTxId} -> ${res.extractedRefCode} (applied ${formatVnd(res.appliedToInvoiceVnd)}${res.surplusPaidVnd > 0 ? `, other open invoices ${formatVnd(res.surplusPaidVnd)}` : ''}, credit ${formatVnd(res.overpaymentCreditedVnd - res.surplusPaidVnd)}).`;
     emit('matched');
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Manual match failed';

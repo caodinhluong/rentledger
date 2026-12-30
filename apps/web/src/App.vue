@@ -20,6 +20,7 @@ import {
   Scale,
   ShieldCheck,
   UserCog,
+  Undo2,
   Zap,
 } from 'lucide-vue-next';
 import { api, canRole, daysInMonth, formatVnd } from './api';
@@ -132,6 +133,22 @@ async function handleApplyCredit() {
     actionNotice.value = `Applied Account 2100 credit to ${res.invoice.referenceCode}. Remaining due: ${formatVnd(res.invoice.amountDueVnd)}.`;
   } catch (err) {
     actionError.value = err instanceof Error ? err.message : 'Credit application failed';
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleReleaseCredit() {
+  if (!store.selectedInvoice) return;
+  busy.value = true;
+  actionError.value = '';
+  actionNotice.value = '';
+  try {
+    const res = await api.releaseCredit(store.selectedInvoice.id);
+    await store.refreshOverview();
+    actionNotice.value = `The credit is with the tenant again. Remaining due on ${res.invoice.referenceCode}: ${formatVnd(res.invoice.amountDueVnd)}.`;
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : 'The credit could not be taken back';
   } finally {
     busy.value = false;
   }
@@ -586,6 +603,15 @@ async function submitNewInvoice() {
                   <Coins class="h-3.5 w-3.5" /> Apply Credit ({{ formatVnd(selectedLease.creditBalanceVnd) }})
                 </button>
                 <button
+                  v-if="isLandlord && store.selectedInvoice.creditAppliedVnd > 0"
+                  type="button"
+                  :disabled="busy"
+                  class="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                  @click="handleReleaseCredit()"
+                >
+                  <Undo2 class="h-3.5 w-3.5" /> Take Credit Back ({{ formatVnd(store.selectedInvoice.creditAppliedVnd) }})
+                </button>
+                <button
                   v-if="store.selectedInvoice.lateFeeChargeableVnd > 0"
                   type="button"
                   :disabled="busy"
@@ -669,8 +695,9 @@ async function submitNewInvoice() {
                   tx={{ store.lastRecon.externalTxId }} · outcome={{ store.lastRecon.outcome }} ·
                   deduplicated={{ store.lastRecon.deduplicated }} ·
                   applied={{ formatVnd(store.lastRecon.appliedToInvoiceVnd) }}
-                  <span v-if="store.lastRecon.overpaymentCreditedVnd > 0">
-                    · credited={{ formatVnd(store.lastRecon.overpaymentCreditedVnd) }}
+                  <span v-if="store.lastRecon.surplusPaidVnd > 0">· other open invoices={{ formatVnd(store.lastRecon.surplusPaidVnd) }}</span>
+                  <span v-if="store.lastRecon.overpaymentCreditedVnd > store.lastRecon.surplusPaidVnd">
+                    · credited={{ formatVnd(store.lastRecon.overpaymentCreditedVnd - store.lastRecon.surplusPaidVnd) }}
                   </span>
                 </div>
               </div>

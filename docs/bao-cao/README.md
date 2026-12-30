@@ -56,3 +56,4 @@ Về bản chất đây là **bản demo một toà nhà, một tổ chức**: k
 | [10-ket-qua-nang-cap-dot-6.md](10-ket-qua-nang-cap-dot-6.md) | Kết quả đợt 6: giá điện đúng theo từng tháng, thuế GTGT, định mức theo hộ, số người và số ngày ở |
 | [11-ket-qua-nang-cap-dot-7.md](11-ket-qua-nang-cap-dot-7.md) | Kết quả đợt 7: nhận tiền tự động qua SePay, mỗi chủ nhà một kết nối riêng |
 | [12-ket-qua-nang-cap-dot-8.md](12-ket-qua-nang-cap-dot-8.md) | Kết quả đợt 8: đọc đúng mã hoá đơn trong nội dung chuyển khoản, gợi ý người trả tiền trong hàng đợi |
+| [13-ket-qua-nang-cap-dot-9.md](13-ket-qua-nang-cap-dot-9.md) | Kết quả đợt 9: tiền dư của một khoản chuyển tự trả hoá đơn còn nợ của cùng khách |

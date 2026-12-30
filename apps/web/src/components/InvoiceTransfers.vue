@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Undo2 } from 'lucide-vue-next';
-import { api, canRole, formatVnd, type BankWebhookItem, type InvoiceItem, type UserRole } from '../api';
+import { api, canRole, formatVnd, type BankWebhookItem, type InvoiceItem, type SurplusItem, type UserRole } from '../api';
 
 /** The bank transfers that paid an invoice. A landlord can take one back that was meant for something else. */
 const props = defineProps<{ invoice: InvoiceItem; userRole: UserRole }>();
 const emit = defineEmits<{ undone: [notice: string] }>();
 
 const transfers = ref<BankWebhookItem[]>([]);
+const surplus = ref<SurplusItem[]>([]);
+const passedOn = (transferId: string) => surplus.value.filter((s) => s.transferId === transferId && s.matchedInvoiceId === props.invoice.id);
+const received = computed(() => surplus.value.filter((s) => s.paidInvoiceId === props.invoice.id));
+const becameCredit = (ev: BankWebhookItem) => ev.overpaymentVnd - passedOn(ev.id).reduce((sum, s) => sum + s.amountVnd, 0);
 const undoing = ref('');
 const reason = ref('');
 const busy = ref(false);
@@ -19,11 +23,15 @@ watch(
     error.value = '';
     if (id !== before?.[0]) {
       transfers.value = [];
+      surplus.value = [];
       undoing.value = '';
     }
     try {
-      const { events } = await api.transfersOfInvoice(props.invoice.id);
-      if (id === props.invoice.id) transfers.value = events;
+      const res = await api.transfersOfInvoice(props.invoice.id);
+      if (id === props.invoice.id) {
+        transfers.value = res.events;
+        surplus.value = res.surplus;
+      }
     } catch (err) {
       error.value = err instanceof Error ? err.message : 'The transfers could not be loaded';
     }
@@ -53,15 +61,21 @@ async function undo(ev: BankWebhookItem) {
 </script>
 
 <template>
-  <div v-if="transfers.length > 0 || error" data-testid="invoice-transfers" class="space-y-2 border-t border-slate-800 pt-3 text-xs">
+  <div v-if="transfers.length > 0 || received.length > 0 || error" data-testid="invoice-transfers" class="space-y-2 border-t border-slate-800 pt-3 text-xs">
     <div class="font-semibold text-slate-200">Bank transfers on this invoice</div>
     <p v-if="error" role="alert" class="text-rose-300">{{ error }}</p>
+    <div v-for="s in received" :key="s.transferId" class="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
+      <span class="font-mono text-slate-300">{{ s.externalTxId }}</span>
+      <span class="ml-2 font-mono text-emerald-300">{{ formatVnd(s.amountVnd) }}</span>
+      <span class="ml-2 text-sky-300">left over from {{ s.matchedReference }}</span>
+    </div>
     <div v-for="ev in transfers" :key="ev.id" class="space-y-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
           <span class="font-mono text-slate-300">{{ ev.externalTxId }}</span>
           <span class="ml-2 font-mono text-emerald-300">{{ formatVnd(ev.amountVnd) }}</span>
-          <span v-if="ev.overpaymentVnd > 0" class="ml-2 text-sky-300">{{ formatVnd(ev.overpaymentVnd) }} became credit</span>
+          <span v-for="s in passedOn(ev.id)" :key="s.paidInvoiceId" class="ml-2 text-sky-300">{{ formatVnd(s.amountVnd) }} paid {{ s.paidReference }}</span>
+          <span v-if="becameCredit(ev) > 0" class="ml-2 text-sky-300">{{ formatVnd(becameCredit(ev)) }} became credit</span>
           <div class="break-words text-[11px] text-slate-500">{{ ev.rawMemo }}</div>
         </div>
         <button

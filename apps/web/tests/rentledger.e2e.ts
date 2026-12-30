@@ -331,40 +331,69 @@ async function run() {
     await theirs.getByRole('button', { name: 'Sign out' }).waitFor({ timeout: 15_000 });
     console.log('  -> PASS: The code of the landlord leads to a new password.');
 
-    console.log('[E2E 8/8] The landlord connects SePay -> a transfer in its format pays an invoice...');
+    console.log('[E2E 8/8] The landlord connects SePay -> a transfer in its format pays an invoice, and the same code again the next one...');
     await page.getByRole('button', { name: 'Building', exact: true }).click();
     const accountNumber = await page.getByLabel('Account that tenants pay to').inputValue();
     await page.getByRole('button', { name: 'Connect SePay' }).click();
     const key = await page.getByTestId('sepay-key').locator('dd').textContent({ timeout: 10_000 });
     const hook = await page.getByTestId('sepay').locator('dd').first().textContent();
-    const openInvoice = () =>
-      page.evaluate(async (apiUrl) => {
-        const headers = { Authorization: `Bearer ${localStorage.getItem('rentledger_access_token')}` };
-        const { buildings } = (await (await fetch(`${apiUrl}/v1/buildings`, { headers })).json()) as { buildings: Array<{ id: string }> };
-        const res = await fetch(`${apiUrl}/v1/buildings/${buildings[0]!.id}/overview`, { headers });
-        const { invoices } = (await res.json()) as { invoices: Array<{ amountDueVnd: number; referenceCode: string }> };
-        return invoices.filter((i) => i.amountDueVnd > 0);
-      }, API_URL);
-    const target = (await openInvoice())[0]!;
-    const message = JSON.stringify({
-      id: Date.now(), gateway: 'Vietcombank', transactionDate: '2027-01-05 11:08:33', accountNumber, subAccount: '', code: null,
-      content: `${target.referenceCode} chuyen tien`, transferType: 'in', description: '', transferAmount: target.amountDueVnd, accumulated: 0, referenceCode: 'FT1',
-    });
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const delivered = await fetch(hook!, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-SePay-Timestamp': timestamp,
-        'X-SePay-Signature': `sha256=${createHmac('sha256', key!).update(`${timestamp}.${message}`).digest('hex')}`,
-      },
-      body: message,
-    });
-    assert.equal(await delivered.text(), '{"success":true}');
+    const api = (path: string, body?: object) =>
+      page.evaluate(
+        async ([url, json]) => {
+          const headers = { Authorization: `Bearer ${localStorage.getItem('rentledger_access_token')}`, 'Content-Type': 'application/json' };
+          const res = await fetch(url!, json ? { method: 'POST', headers, body: json } : { headers });
+          if (!res.ok) throw new Error(`${url}: ${res.status}`);
+          return res.json();
+        },
+        [`${API_URL}${path}`, body && JSON.stringify(body)] as const,
+      );
+    const overview = async () => {
+      const { buildings } = (await api('/v1/buildings')) as { buildings: Array<{ id: string }> };
+      return (await api(`/v1/buildings/${buildings[0]!.id}/overview`)) as {
+        invoices: Array<{ amountDueVnd: number; referenceCode: string; leaseId: string }>;
+        leases: Array<{ id: string; active: boolean; lastElecMeter: number; lastWaterMeter: number }>;
+      };
+    };
+    const isOpen = async (code: string) => (await overview()).invoices.some((i) => i.referenceCode === code && i.amountDueVnd > 0);
+    const sendTransfer = async (id: number, code: string, transferAmount: number) => {
+      const message = JSON.stringify({
+        id, gateway: 'Vietcombank', transactionDate: '2027-01-05 11:08:33', accountNumber, subAccount: '', code: null,
+        content: `${code} chuyen tien`, transferType: 'in', description: '', transferAmount, accumulated: 0, referenceCode: 'FT1',
+      });
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const delivered = await fetch(hook!, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-SePay-Timestamp': timestamp,
+          'X-SePay-Signature': `sha256=${createHmac('sha256', key!).update(`${timestamp}.${message}`).digest('hex')}`,
+        },
+        body: message,
+      });
+      assert.equal(await delivered.text(), '{"success":true}');
+    };
+    const { invoices, leases } = await overview();
+    const target = invoices.find((i) => i.amountDueVnd > 0 && leases.some((l) => l.active && l.id === i.leaseId))!;
+    await sendTransfer(Date.now(), target.referenceCode, target.amountDueVnd);
     await page.getByRole('button', { name: 'Check again' }).click();
     await page.getByText('Last message from SePay').waitFor({ timeout: 10_000 });
-    assert.ok(!(await openInvoice()).some((i) => i.referenceCode === target.referenceCode), 'The invoice must be paid');
-    console.log('  -> PASS: SePay is connected, and its transfer paid the invoice.');
+    assert.equal(await isOpen(target.referenceCode), false, 'The invoice must be paid');
+
+    // The tenant uses the QR code of the paid invoice again: the money goes to the next month, and the landlord takes it back
+    const lease = leases.find((l) => l.id === target.leaseId)!;
+    const { invoice: next } = (await api('/v1/invoices', {
+      leaseId: lease.id, billingPeriod: '2027-06', newElecMeter: lease.lastElecMeter + 10, newWaterMeter: lease.lastWaterMeter + 1, autoApplyCredit: false,
+    })) as { invoice: { referenceCode: string; amountDueVnd: number } };
+    await sendTransfer(Date.now() + 1, target.referenceCode, next.amountDueVnd);
+    assert.equal(await isOpen(next.referenceCode), false, 'The next invoice must be paid');
+    await page.reload();
+    await page.getByRole('button', { name: /Invoices & VietQR/i }).click();
+    await page.getByTestId('invoice-row').filter({ hasText: next.referenceCode }).click();
+    await page.getByTestId('invoice-transfers').filter({ hasText: `left over from ${target.referenceCode}` }).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: /Take Credit Back/i }).click();
+    await page.getByText(/The credit is with the tenant again/i).waitFor({ timeout: 10_000 });
+    assert.equal(await isOpen(next.referenceCode), true, 'The next invoice must be open again');
+    console.log('  -> PASS: SePay is connected, its transfer paid the invoice, and the rest of another one paid the next.');
 
     await ctx.close();
     console.log('\n[RENTLEDGER E2E ALL 8 REAL BROWSER JOURNEYS PASSED!]');
