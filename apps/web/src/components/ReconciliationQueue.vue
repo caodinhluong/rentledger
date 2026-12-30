@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { AlertCircle, CheckCircle2, Link2, Undo2 } from 'lucide-vue-next';
-import { api, canRole, formatVnd, type BankWebhookItem, type InvoiceItem, type UserRole } from '../api';
+import { api, canRole, formatVnd, type BankWebhookItem, type InvoiceItem, type MatchSuggestion, type UserRole } from '../api';
 
 const props = defineProps<{
   unmatched: BankWebhookItem[];
   invoices: InvoiceItem[];
+  suggestions?: Record<string, MatchSuggestion[]>;
   userRole?: UserRole;
 }>();
 
@@ -20,9 +21,17 @@ const openInvoices = computed(() =>
   props.invoices.filter((i) => i.status === 'UNPAID' || i.status === 'PARTIALLY_PAID'),
 );
 
+const SIGNS = { CODE: 'reference code', PHONE: 'phone', NAME: 'name', UNIT: 'room', AMOUNT: 'same amount' };
+
+const suggested = (eventId: string) => props.suggestions?.[eventId] ?? [];
+/** Suggestions can be from a building that is not open here. */
+const elsewhere = (eventId: string) => suggested(eventId).filter((s) => !openInvoices.value.some((i) => i.id === s.invoiceId));
+
 /** Nothing until somebody has chosen, and nothing any more when that invoice is paid. */
 function getChosenInvoiceId(eventId: string): string {
-  return openInvoices.value.find((i) => i.id === selectedTarget.value[eventId])?.id ?? '';
+  const chosen = selectedTarget.value[eventId];
+  const open = [...openInvoices.value.map((i) => i.id), ...suggested(eventId).map((s) => s.invoiceId)];
+  return open.find((id) => id === chosen) ?? '';
 }
 
 async function handleMatch(eventId: string) {
@@ -143,6 +152,9 @@ async function handleReturn(ev: BankWebhookItem) {
             @change="selectedTarget[ev.id] = ($event.target as HTMLSelectElement).value"
           >
             <option value="" disabled>Choose the invoice</option>
+            <option v-for="s in elsewhere(ev.id)" :key="s.invoiceId" :value="s.invoiceId">
+              {{ s.buildingName }}: {{ s.unitCode }} — {{ s.referenceCode }} (Due {{ formatVnd(s.amountDueVnd) }})
+            </option>
             <option v-for="inv in openInvoices" :key="inv.id" :value="inv.id">
               {{ inv.unitCode }} — {{ inv.referenceCode }} (Due {{ formatVnd(inv.amountDueVnd) }})
             </option>
@@ -162,6 +174,21 @@ async function handleReturn(ev: BankWebhookItem) {
             @click="startReturn(ev.id)"
           >
             <Undo2 class="h-3.5 w-3.5" /> Not for an invoice
+          </button>
+        </div>
+        <div v-if="suggested(ev.id).length" data-testid="suggestions" class="flex w-full flex-wrap items-center gap-2 text-xs text-slate-400">
+          Maybe for
+          <button
+            v-for="s in suggested(ev.id)"
+            :key="s.invoiceId"
+            type="button"
+            :aria-pressed="getChosenInvoiceId(ev.id) === s.invoiceId"
+            class="rounded-lg border px-3 py-1.5 text-left hover:bg-slate-800"
+            :class="getChosenInvoiceId(ev.id) === s.invoiceId ? 'border-emerald-400 text-emerald-200' : 'border-slate-700 text-slate-200'"
+            @click="selectedTarget[ev.id] = s.invoiceId"
+          >
+            <template v-if="elsewhere(ev.id).includes(s)">{{ s.buildingName }}: </template>{{ s.unitCode }} {{ s.tenantName }}, {{ s.referenceCode }}, {{ formatVnd(s.amountDueVnd) }}
+            <span class="text-slate-400">({{ s.signs.map((sign) => SIGNS[sign]).join(', ') }})</span>
           </button>
         </div>
         <form

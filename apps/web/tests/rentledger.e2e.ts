@@ -116,6 +116,10 @@ async function run() {
     // Nothing is chosen in advance. The first choice is wrong and gets undone
     const match = page.getByRole('button', { name: /Match & Post Journal/i }).first();
     assert.equal(await match.isDisabled(), true, 'No invoice may be chosen in advance');
+    // The seeded transfer says "PHONG 202" and has no code
+    const seeded = page.getByTestId('unmatched-event-row').filter({ hasText: 'PHONG 202' });
+    await seeded.getByTestId('suggestions').getByRole('button', { name: /P202.*room/ }).click();
+    assert.match((await seeded.locator('select option:checked').textContent()) ?? '', /P202/);
     const pickAndMatch = async () => {
       await page.getByTestId('unmatched-event-row').first().locator('select').selectOption({ index: 1 });
       await match.click();

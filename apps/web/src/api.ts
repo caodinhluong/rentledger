@@ -272,6 +272,17 @@ export interface AuditLogItem {
   createdAt: string;
 }
 
+/** An open invoice that a waiting transfer may be for, perhaps of another building. A person decides. */
+export interface MatchSuggestion {
+  invoiceId: string;
+  buildingName: string;
+  unitCode: string;
+  tenantName: string;
+  referenceCode: string;
+  amountDueVnd: number;
+  signs: Array<'CODE' | 'PHONE' | 'NAME' | 'UNIT' | 'AMOUNT'>;
+}
+
 export interface BuildingOverview {
   building: BuildingItem;
   kpi: {
@@ -291,6 +302,8 @@ export interface BuildingOverview {
   journal: JournalEntryItem[];
   webhooks: BankWebhookItem[];
   unmatchedWebhooks: BankWebhookItem[];
+  /** By the id of the transfer. Not for tenants. */
+  matchSuggestions?: Record<string, MatchSuggestion[]>;
 }
 
 export interface ReconciliationResult {

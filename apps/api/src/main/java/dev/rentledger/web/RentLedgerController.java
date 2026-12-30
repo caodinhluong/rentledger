@@ -13,6 +13,7 @@ import dev.rentledger.service.BillingService;
 import dev.rentledger.service.BuildingService;
 import dev.rentledger.service.LeaseService;
 import dev.rentledger.service.LedgerService;
+import dev.rentledger.service.MatchSuggestions;
 import dev.rentledger.service.ReconciliationService;
 import dev.rentledger.service.WebhookBody;
 import jakarta.servlet.http.HttpServletRequest;
@@ -46,6 +47,7 @@ public class RentLedgerController {
     private final LeaseService leaseService;
     private final LedgerService ledgerService;
     private final ReconciliationService reconciliationService;
+    private final MatchSuggestions matchSuggestions;
     private final BuildingService buildingService;
     private final WebhookBody webhookBody;
     private final RentLedgerProperties props;
@@ -61,6 +63,7 @@ public class RentLedgerController {
             LeaseService leaseService,
             LedgerService ledgerService,
             ReconciliationService reconciliationService,
+            MatchSuggestions matchSuggestions,
             BuildingService buildingService,
             WebhookBody webhookBody,
             RentLedgerProperties props,
@@ -75,6 +78,7 @@ public class RentLedgerController {
         this.leaseService = leaseService;
         this.ledgerService = ledgerService;
         this.reconciliationService = reconciliationService;
+        this.matchSuggestions = matchSuggestions;
         this.buildingService = buildingService;
         this.webhookBody = webhookBody;
         this.props = props;
@@ -91,7 +95,7 @@ public class RentLedgerController {
         buildingRepo.count(); // fails without the database
         // The first accounts are created after the port is open. Until then nobody can sign in
         boolean ready = availability.getReadinessState() == ReadinessState.ACCEPTING_TRAFFIC;
-        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.7.0", "service", "rentledger-api", "demo", props.isDemo()));
+        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.8.0", "service", "rentledger-api", "demo", props.isDemo()));
     }
 
     @GetMapping("/v1/buildings")
@@ -164,7 +168,8 @@ public class RentLedgerController {
                 "integrity", ledgerService.checkIntegrity(id),
                 "journal", ledgerService.listJournal(id),
                 "webhooks", webhookRepo.findTop30ByOrganizationIdOrderByReceivedAtDesc(user.organizationId()),
-                "unmatchedWebhooks", unmatched
+                "unmatchedWebhooks", unmatched,
+                "matchSuggestions", matchSuggestions.forTransfers(user.organizationId(), unmatched)
         ));
     }
 
@@ -283,7 +288,9 @@ public class RentLedgerController {
     @GetMapping("/v1/webhooks/unmatched")
     @RequireRole("ACCOUNTANT")
     public Map<String, Object> listUnmatchedWebhooks(HttpServletRequest request) {
-        return Map.of("events", reconciliationService.listUnmatched(principal(request).organizationId()));
+        UUID organization = principal(request).organizationId();
+        List<BankWebhookEvent> waiting = reconciliationService.listUnmatched(organization);
+        return Map.of("events", waiting, "suggestions", matchSuggestions.forTransfers(organization, waiting));
     }
 
     @PostMapping("/v1/webhooks/{id}/manual-match")

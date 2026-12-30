@@ -258,3 +258,19 @@
 - **The timestamp is signed but its age is not checked.** SePay recommends five minutes and does not say whether a retry is signed again. If not, the check would refuse rent that comes late. Without it, an old message that somebody sends again counts once anyway.
 
 **Limits:** Built from the documentation, not tried with a real SePay account. The same account through SePay and `/v1/webhooks/bank` counts twice, because the two number transfers differently. RentLedger does not notice when SePay stops sending; it only shows when the last message arrived. The time of the transfer at the bank is not stored, only when it arrived here.
+
+---
+
+## ADR-21: The Real Codes Decide What Is a Code
+
+**Context:** A regular expression looked for the code as a word of its own. Banks put text in front and behind, stick it to the code or split it, and then the money waited in the queue although the code was there. If a text named two invoices, only the first counted, also if it was paid already. The queue gave no hint who had paid.
+
+**Decision:**
+- `TransferMemo` drops accents, spaces and punctuation, and takes every piece that starts with `RL` and a month as a candidate. **A candidate counts only if an invoice has exactly this code.** So a wrong guess about where the code ends finds nothing instead of something wrong, and codes of all releases work.
+- Reference codes stay as they are. A check digit would add nothing, because a mistyped code is not the code of an invoice, and the month and the unit in it help people who read a bank statement.
+- If it is known whose transfer it is (ADR-18), only codes of that landlord count, and nothing in the answer tells that a code of somebody else exists. Because pieces are looked up, one text could otherwise try out many codes.
+- If several codes are found: first those that still ask for money, then the order of the text. A code that is only the beginning of another one that was found does not count. The leases of all of them are locked first, sorted as in ADR-08, and then the choice is made. Before that, two transfers at once with the same two codes both paid the first invoice.
+- **Everything else only suggests.** `MatchSuggestions` compares waiting transfers with the open invoices of the landlord by code with a wrong or missing end, phone, name, room and amount. ADR-04 stays: nothing is chosen in advance and a person confirms, because names and amounts are not unique. A code with a wrong end first says which tenant, over paid invoices as well, because the code of unit P3 can look like the beginning of one of unit P302.
+- It shows the invoices with the most signs, and none if more than three are equally good. In a house where all rents are the same, the amount alone says nothing.
+
+**Limits:** The texts in the tests are made up after known forms, not taken from real transfers. A transfer pays one invoice. Only the first 2,000 characters are read. Suggestions are computed whenever the page loads: about 200 waiting transfers against 400 open invoices took 0.15 seconds, and 1.7 seconds with 200 more that were made to be slow.

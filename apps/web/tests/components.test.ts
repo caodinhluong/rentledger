@@ -513,6 +513,25 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     expect(queue({ accountNo: '999000111', buildingId: 'b-1' }).find('[data-testid="unknown-account"]').exists()).toBe(false);
   });
 
+  it('suggests an invoice, also of another building, and only a person chooses it', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer({ externalTxId: 'FT1', extractedRefCode: 'RL1', appliedToInvoiceVnd: 1, overpaymentCreditedVnd: 0 }));
+    const suggestion = { invoiceId: 'inv-9', buildingName: 'House B', unitCode: 'B9', tenantName: 'Le Van Tam', referenceCode: 'RL202612B9ABCD', amountDueVnd: 1_200_000, signs: ['NAME' as const, 'AMOUNT' as const] };
+    const props = { unmatched: [SAMPLE_UNMATCHED], invoices: [SAMPLE_INVOICE], suggestions: { 'wh-1': [suggestion] } };
+    const wrapper = mount(ReconciliationQueue, { props });
+    const matchBtn = wrapper.findAll('button').find((b) => b.text().includes('Match & Post Journal'))!;
+    expect(wrapper.get('[data-testid="suggestions"]').text()).toMatch(/House B: B9 Le Van Tam, RL202612B9ABCD, .*\(name, same amount\)/);
+    expect(wrapper.get('select').text()).toContain('House B: B9');
+    expect(matchBtn.attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-testid="suggestions"] button').trigger('click');
+    expect(wrapper.get('select').element.value).toBe('inv-9');
+    await matchBtn.trigger('click');
+    await flushPromises();
+    expect(sent(fetchMock)).toEqual({ path: '/v1/webhooks/wh-1/manual-match', body: { invoiceId: 'inv-9' } });
+    await wrapper.setProps({ suggestions: {} });
+    expect(wrapper.get('select').element.value).toBe('');
+    expect(wrapper.find('[data-testid="suggestions"]').exists()).toBe(false);
+  });
+
   it('ReconciliationQueue manually matches an unmatched bank transfer to an open invoice', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(
