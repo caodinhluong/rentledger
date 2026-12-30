@@ -31,6 +31,7 @@ import ElectricityBreakdown from './components/ElectricityBreakdown.vue';
 import FirstSteps from './components/FirstSteps.vue';
 import BuildingForm from './components/BuildingForm.vue';
 import AccountPanel from './components/AccountPanel.vue';
+import SepayConnection from './components/SepayConnection.vue';
 import InvoiceTransfers from './components/InvoiceTransfers.vue';
 
 const store = useRentStore();
@@ -864,8 +865,11 @@ async function submitNewInvoice() {
         </section>
 
         <!-- TAB 6: BUILDING AND BANK ACCOUNT (Landlord) -->
-        <section v-if="activeTab === 'building' && isLandlord" class="max-w-2xl rounded-xl border border-slate-800 bg-slate-900/60 p-6">
-          <BuildingForm :key="store.overview.building.id" :building="store.overview.building" @saved="store.refreshOverview()" />
+        <section v-if="activeTab === 'building' && isLandlord" class="max-w-2xl space-y-5 text-xs">
+          <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-6">
+            <BuildingForm :key="store.overview.building.id" :building="store.overview.building" @saved="store.refreshOverview()" />
+          </div>
+          <SepayConnection />
         </section>
       </template>
     </main>

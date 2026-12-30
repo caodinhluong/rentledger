@@ -107,7 +107,8 @@ class LandlordsIT extends ApiTestSupport {
                 "POST /v1/leases/{id}/repay-credit", Map.of("amountVnd", 1),
                 "POST /v1/webhooks/{id}/manual-match", Map.of("invoiceId", newInvoice(login("landlord"), mine, "2027-01").get("id").asText()),
                 "POST /v1/webhooks/{id}/return", Map.of("reason", "x"),
-                "POST /v1/webhooks/{id}/undo-match", Map.of("reason", "x"));
+                "POST /v1/webhooks/{id}/undo-match", Map.of("reason", "x"),
+                "POST /v1/webhooks/sepay/{id}", Map.of("id", 1));
 
         String before = get("/v1/buildings/" + other.building + "/overview", other.landlord).body().toString();
         List<String> called = new ArrayList<>();

@@ -105,7 +105,7 @@
 **Context:** Hibernate created the tables, with one foreign key and no other rule. "Immutable" was a habit. The trial balance only proves that each entry is balanced, not that the entries match the invoices.
 
 **Decision:**
-- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, `V6` the reset codes of ADR-16, `V7` the landlords and bank accounts of ADR-18, `V8` the electricity prices of ADR-19, and Hibernate only validates.
+- Flyway owns the schema. `V1` is what earlier releases created, `V2` adds the rules, `V3` creates the invoices that ADR-05 now asks for, `V4` books the transfers of ADR-11 and adds the due date of ADR-12, `V5` adds the sessions of ADR-14, `V6` the reset codes of ADR-16, `V7` the landlords and bank accounts of ADR-18, `V8` the electricity prices of ADR-19, `V9` the connections of ADR-20, and Hibernate only validates.
 - Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on entries, lines and the audit trail, entries whose debits and credits differ when the transaction ends, and lines added to an entry later. The application still connects as owner of the tables, so this stops mistakes, not somebody who has the database password.
 - Partial unique indexes allow one active lease per unit and one monthly invoice per lease and month, also when two requests arrive at once.
 - `GET /v1/buildings/{id}/ledger-integrity` compares `1200` with what invoices still ask for, `2100` with tenant credit, `2190` with the transfers that wait and `2200` with deposits, in one statement. The web app shows the result next to the trial balance.
@@ -223,7 +223,7 @@
 - Entering an account that is taken, or registering an address that is taken, tells that somebody here has it.
 - The webhook does not name the bank of the receiving account, so two landlords cannot have the same number at two banks.
 - The application checks, not the database. Row-level security would be a second layer, if one server ever holds landlords who do not know its owner.
-- There is one webhook secret for the server. Landlords who connect their own bank need one each.
+- The secret of `/v1/webhooks/bank` speaks for every account on the server, so only the operator has it. Landlords connect their own bank as in ADR-20.
 
 ---
 
@@ -240,3 +240,21 @@
 - Bills keep the lines they were made with. Nothing recalculates them, so new prices never change an old bill.
 
 **Limits:** More than four people who share count linearly (five are 1¼), which the circular does not spell out. The app asks for a number of days and not for dates: it takes the last days of the month if the lease has no bill for an earlier one, and else the first days, which only matters if a price changes in that month. VAT goes through as a cost in `4200`; RentLedger is no tax invoice.
+
+---
+
+## ADR-20: SePay Speaks for One Landlord
+
+**Context:** The webhook had a format that nobody sends, and one secret for the whole server. SePay reports transfers in a format of its own, signs them with a key per webhook, and every landlord has their own account there.
+
+**Decision:**
+- Each landlord has at most one connection: an address with a random id, and a key. A new one ends the one before.
+- The key is an HMAC of the id under the secret of the server and is not stored. A copy of the database is not enough to forge a transfer. Whoever takes over a demo starts without its connection, because anybody could have kept the key.
+- **A landlord can sign anything with their key, so a message counts only for them.** It pays an invoice only if invoice and account are both theirs. Everything else waits in their own queue, and in no ledger if the account is not theirs. The number of a transfer contains their organization, so that nobody can use up the numbers of somebody else.
+- The number SePay gives a transfer (`id`) decides whether it came before. Retries and replays keep it.
+- The receiving account is the virtual one (`subAccount`) if a building of this landlord has it, or else `accountNumber`. SePay also puts marks from the memo into `subAccount`.
+- Money that leaves, and messages without a number or an amount, are accepted and not booked. “Test send” uses the number 0 and an invented amount.
+- The answer is exactly `{"success": true}`, because SePay takes everything else for a failure.
+- **The timestamp is signed but its age is not checked.** SePay recommends five minutes and does not say whether a retry is signed again. If not, the check would refuse rent that comes late. Without it, an old message that somebody sends again counts once anyway.
+
+**Limits:** Built from the documentation, not tried with a real SePay account. The same account through SePay and `/v1/webhooks/bank` counts twice, because the two number transfers differently. RentLedger does not notice when SePay stops sending; it only shows when the last message arrived. The time of the transfer at the bank is not stored, only when it arrived here.

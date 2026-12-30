@@ -1,4 +1,4 @@
-# RentLedger v2.6
+# RentLedger v2.7
 
 **FinTech Apartment Billing, 8-Account Double-Entry Accounting & VietQR Auto-Reconciliation Engine — Java 21 + Spring Boot 3.4 + PostgreSQL 16 + Vue 3 / Pinia.**
 
@@ -11,7 +11,7 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
 - **Roles & Invitations (`PBKDF2WithHmacSHA256` + HS256 JWT):** Role hierarchy `TENANT < ACCOUNTANT < LANDLORD`. Nobody registers without an invitation: the landlord creates a code that works once, for seven days, for one lease or for an accountant. A tenant sees **only that lease** and its invoices, not those of earlier tenants of the same unit. Several landlords can share one server, and each sees only their own buildings, people, transfers and audit trail (ADR-18).
 - **Sessions That End (`SessionStore.java`, `SignInLimiter.java`):** Every request checks its session in the database, so signing out, a new password or an account that the landlord closes counts at once. Refresh tokens work once, and a copied one ends the session. Ten wrong passwords per account and address block sign-in for 15 minutes (ADR-14).
 - **8-Account Immutable Double-Entry General Ledger (`LedgerService.java`):** Enforces `SUM(Debits) == SUM(Credits)` on every transaction across `1100 Bank Cash`, `1200 Accounts Receivable`, `2100 Tenant Advance Credit`, `2190 Unidentified Transfers`, `2200 Security Deposit Liability`, `4100 Rental Revenue`, `4200 Utility & Service Revenue`, and `4300 Late Fee & Damage Recovery Revenue`, with live Trial Balance verification and RFC-4180 CSV General Ledger export. PostgreSQL refuses unbalanced entries and changes of posted ones, and an **integrity check** compares the ledger with the open invoices, tenant credit, waiting transfers and deposits.
-- **Advisory-Lock + Pessimistic-Write Bank Reconciliation (`ReconciliationService.java`):** Verifies constant-time **HMAC-SHA256** (`X-RentLedger-Signature`), acquires `pg_advisory_xact_lock(hashtext(externalTxId))` to serialize simultaneous duplicate replays cleanly without 500 errors, locks `UnitLease` and then `Invoice` with `PESSIMISTIC_WRITE` (the same order everywhere, see ADR-08), regenerates VietQR after partial payments, credits overpayments to Account `2100`, and routes missing-memo transfers to the **Manual Reconciliation Queue**. That money is in the ledger from the first moment, on Account `2190` (ADR-11). A wrong match can be undone, also an automatic one (ADR-15).
+- **Advisory-Lock + Pessimistic-Write Bank Reconciliation (`ReconciliationService.java`):** Takes signed transfers from **SePay**, with a key per landlord (ADR-20), or from a gateway of your own. Verifies constant-time **HMAC-SHA256**, acquires `pg_advisory_xact_lock(hashtext(externalTxId))` to serialize simultaneous duplicate replays cleanly without 500 errors, locks `UnitLease` and then `Invoice` with `PESSIMISTIC_WRITE` (the same order everywhere, see ADR-08), regenerates VietQR after partial payments, credits overpayments to Account `2100`, and routes missing-memo transfers to the **Manual Reconciliation Queue**. That money is in the ledger from the first moment, on Account `2190` (ADR-11). A wrong match can be undone, also an automatic one (ADR-15).
 - **Automatic Credit Offset (`2100`), Immutable Void Reversals & Move-Out Deposit Settlement (`2200`):**
   - Issuing next month's invoice automatically offsets `UnitLease.creditBalanceVnd` (`DR 2100 / CR 1200`) and recalculates the net VietQR.
   - Voiding an unpaid invoice never deletes history — it posts an offsetting **Credit Memo Reversal** (`DR 4100/4200/4300 / CR 1200`) and rolls back meter readings cleanly.
@@ -19,7 +19,7 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
   - Credit that goes back to a tenant, for example a transfer that came after the settlement, is booked with `DR 2100 / CR 1100`.
 - **Electricity at the Prices of the Month (`ElectricityPricing.java`):** Every bill takes the retail prices that counted on its days, from the four decisions since November 2023 (six tiers, five since November 2026), and shows the VAT as a line of its own. The lease says how much of the cheap tiers counts: a household, a quarter for each person who shares, or none if nobody registered them. The quota shrinks with the days somebody lived there, and all lines add up to the đồng (ADR-19).
 - **Proration + Late Fee Engine (`BillingEngine.java`):** Mid-month rent rounded to 1,000 VND, and late fees that start after the due date of the invoice (`1%/day` capped at `10%`, `50k VND` floor, never above the debt, no fee on a fee, see ADR-12).
-- **Vue 3 + Pinia 7-Tab FinTech Workbench:** Canvas VietQR rendering, electricity breakdown, Unmatched Reconciliation Queue, Lease/Deposit Settlement calculator with live refund preview, building and bank account, own password and the people with an account, 8-account Trial Balance & Audit Trail, and, in demo mode, a 1-click Bank Webhook Simulator.
+- **Vue 3 + Pinia 7-Tab FinTech Workbench:** Canvas VietQR rendering, electricity breakdown, Unmatched Reconciliation Queue, Lease/Deposit Settlement calculator with live refund preview, building, bank account and SePay connection, own password and the people with an account, 8-account Trial Balance & Audit Trail, and, in demo mode, a 1-click Bank Webhook Simulator.
 
 ---
 
@@ -28,12 +28,13 @@ RentLedger automates residential apartment billing in Vietnam using an immutable
 ```mermaid
 flowchart LR
     Vue["Vue 3 + Pinia Workbench<br/>(7 Tabs · RBAC · Canvas VietQR · Queue)"] -->|"JWT Bearer REST"| API["Java 21 + Spring Boot 3.4<br/>(RBAC · Billing · Double-Entry · VietQR)"]
-    Bank["Bank notification gateway"] -->|"HMAC-SHA256 POST /v1/webhooks/bank"| API
+    SePay["SePay, one webhook per landlord"] -->|"HMAC-SHA256 POST /v1/webhooks/sepay/{id}"| API
+    Bank["Gateway of your own"] -->|"HMAC-SHA256 POST /v1/webhooks/bank"| API
     API -->|"pg_advisory_xact_lock (externalTxId)<br/>PESSIMISTIC_WRITE (Lease, then Invoice)<br/>SUM(DR) == SUM(CR)"| PG[("PostgreSQL 16<br/>Accounts 1100..4300")]
     API -->|"CSV GL Export & Audit Trail"| GL["Trial Balance & General Ledger"]
 ```
 
-FinTech Architectural Decision Records (ADR-01 → ADR-19) live in [docs/architecture.md](docs/architecture.md).
+FinTech Architectural Decision Records (ADR-01 → ADR-20) live in [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -55,13 +56,13 @@ make up
 
 Set `DEMO=false`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` (12 characters or more) in `.env` before the first start. The landlord signs in, sets up the building, adds the leases and sends every tenant an invitation code. In this mode the demo accounts cannot sign in, not even in a database that was a demo before, and simulated transfers and `/docs` do not exist.
 
-Better start with an empty database than with that of a demo. If you keep it, every other account there is closed and open invitations expire, because anybody could have made them. Let in whom you know under **Account**. A real transfer with the id of a simulated one counts as a repetition.
+Better start with an empty database than with that of a demo. If you keep it, every other account there is closed and open invitations expire, because anybody could have made them. The same goes for its SePay connection. Let in whom you know under **Account**. A real transfer with the id of a simulated one counts as a repetition.
 
 Limits to know about:
 
 - **One account belongs to one landlord.** An accountant who works for two of them needs two email addresses, and somebody whose account was closed needs another address for the next landlord, or has to be let in again by the old one. A building with two owners has one landlord account.
 - A tenant who moves to another landlord on the same server keeps the account with a new invitation code. They should change the password if the landlord before ever made a reset code for them.
-- **The webhook has a format of its own** (`externalTxId`, `bankCode`, `amountVnd`, `memo`, optional `accountNo`, signed with `X-RentLedger-Signature`). No bank or SePay sends it, so an adapter is needed in between.
+- **SePay is built from its documentation and not yet tried with a real SePay account.** Before you rely on it, use its “Test send”, then transfer a small amount.
 - **RentLedger books money and never sends it.** Pay a tenant back in your banking app, then record it here.
 - After a change of the bank account, a tenant who saved an older QR picture still pays to the old account.
 - The rates of the late fee are the same for every building. Only the days to pay can be set. Check that your contracts agree to them.
@@ -74,11 +75,29 @@ Limits to know about:
 - The unit code of a lease cannot be changed. When a meter is replaced, bill what the old one still showed yourself: the next invoice starts at the new one.
 - A match cannot be undone after its surplus was used as credit or paid back.
 
+### Transfers from the bank: SePay
+
+[SePay](https://sepay.vn) reads the incoming transfers of a bank account and reports them. RentLedger needs a public address for that, best with HTTPS, and `VITE_API_URL` in `.env` has to be this address. Each landlord connects their own account:
+
+1. Under **Building**, choose **Connect SePay**. It shows a URL and, only this once, a Secret Key.
+2. At SePay, add a webhook with this URL: money in (“Có tiền vào”), JSON, and every bank account that your buildings have, but no other. Turn on “Tự động gửi lại khi server trả lỗi”.
+3. As security choose **HMAC-SHA256** and enter the Secret Key.
+4. Choose “Test send” in the ⋮ menu of the webhook. **Check again** in RentLedger shows when the last message arrived. A test with the id 0 books nothing.
+
+What to know:
+
+- The account number under **Building** has to be the one that SePay reports: the bank account, or the virtual account if tenants pay to that. A transfer to any other account waits in the queue with a warning and is in no ledger until somebody matches it.
+- **SePay tries for about half an hour.** If RentLedger was down longer, send the failed messages again from the webhook log at SePay. What arrives twice counts once.
+- **Do not report the same account through SePay and `/v1/webhooks/bank`.** They number transfers differently, so each would count twice.
+- A new `WEBHOOK_HMAC_SECRET` changes the key of every connection. Each landlord then has to choose **New key** and enter it at SePay.
+
+Other gateways can send `externalTxId`, `bankCode`, `amountVnd`, `memo` and optionally `accountNo` to `POST /v1/webhooks/bank`, with `X-RentLedger-Signature: sha256=` and the HMAC-SHA256 of the body under `WEBHOOK_HMAC_SECRET`.
+
 ### Several landlords on one server
 
 Put the address of the next landlord into `ADMIN_EMAIL` with a new `ADMIN_PASSWORD`, run `docker compose up -d`, and hand the password over. They change it under **Account** and start with an empty server of their own. The others stay as they are. Only if no landlord can sign in any more, as after a demo, the new one takes over the oldest data that is there.
 
-Whoever runs the server connects the banks and keeps `WEBHOOK_HMAC_SECRET`. A landlord who knows it could book money for the others. With several landlords:
+Each landlord connects their own SePay, and what arrives there only pays their own invoices. Whoever runs the server keeps `WEBHOOK_HMAC_SECRET`: a landlord who knows it could book money for the others. For transfers through `/v1/webhooks/bank`:
 
 - **Send `accountNo`, the account that received the money.** It decides whose transfer it is. Without it only the code in the message counts, and a tenant could pay the rent to somebody else.
 - An account belongs to the first landlord who enters it, also after they changed to another one. Nobody else can enter it then.
@@ -109,11 +128,15 @@ INSERT INTO electricity_prices (effective_from, decision, over_kwh, price_vnd) V
 
 VAT is 8% until the end of 2026 and 10% from 2027-01-01, because the tax cut of Resolution 204/2025/QH15 ends then. If it is renewed: `UPDATE electricity_vat SET percent = 8 WHERE effective_from = '2027-01-01'`, and a row for the day after its new end.
 
+### Upgrading from 2.6
+
+Back up the database and start 2.7. Everybody stays signed in, nothing that is there changes, and `/v1/webhooks/bank` works as before. If you already have a gateway there and want to change to SePay, stop the gateway first.
+
 ### Upgrading from 2.5
 
-Back up the database and start 2.6. Everybody stays signed in, and invoices that are out do not change. **New invoices cost more for the same electricity**, so tell your tenants before you send them:
+Back up the database and start 2.7. Everybody stays signed in, and invoices that are out do not change. **New invoices cost more for the same electricity**, so tell your tenants before you send them:
 
-- 2.5 used the prices of November 2023 without VAT for every month. 2.6 uses the prices of the month and adds VAT. 265 kWh in December 2026 were 578,000 VND and are 655,679 VND now.
+- 2.5 used the prices of November 2023 without VAT for every month. Since 2.6 a bill uses the prices of the month and adds VAT. 265 kWh in December 2026 were 578,000 VND and are 655,679 VND now.
 - Every lease gets the quota of one household, as before. For students or workers who share a unit, choose **People who share** under **Change the lease**: each person counts for a quarter of a household.
 - A tenant who did not live there the whole month gets that part of the quota.
 - Electricity is no longer rounded to 1,000 VND, so amounts end in single đồng.
@@ -124,7 +147,7 @@ API clients: `electricityQuota` of a lease is optional. A breakdown can have two
 
 ### Upgrading from 2.4
 
-Back up the database and start 2.6. Everybody stays signed in, and everything that is there belongs to one landlord. The points under "Upgrading from 2.5" apply as well, and three more things are different:
+Back up the database and start 2.7. Everybody stays signed in, and everything that is there belongs to one landlord. The points under "Upgrading from 2.5" apply as well, and three more things are different:
 
 - The API does not start with `DEMO=true` if a real landlord has an account in that database, or if `ADMIN_EMAIL` is set. Everybody knows the passwords of the demo accounts. Set `DEMO=false`. The database is unchanged until then.
 - A new address in `ADMIN_EMAIL` is another landlord with data of their own. Before, it was a second one for the same buildings.
@@ -132,15 +155,15 @@ Back up the database and start 2.6. Everybody stays signed in, and everything th
 
 ### Upgrading from 2.3
 
-Back up the database and start 2.6. Everybody stays signed in. `/health` answers `503` until the first accounts exist. The points under "Upgrading from 2.4" apply as well.
+Back up the database and start 2.7. Everybody stays signed in. `/health` answers `503` until the first accounts exist. The points under "Upgrading from 2.4" apply as well.
 
 ### Upgrading from 2.2
 
-Back up the database and start 2.6. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
+Back up the database and start 2.7. Everybody has to sign in once more, because tokens of earlier releases belong to no session. Passwords stay the same. API clients: a refresh token works once now, so keep the new one from each answer.
 
 ### Upgrading from 2.1
 
-Back up the database and start 2.6. Two things look different afterwards:
+Back up the database and start 2.7. Two things look different afterwards:
 
 - Transfers that wait in the queue appear in the ledger, on Accounts `1100` and `2190`. Take those that are not rent out with a reason.
 - Every invoice gets a due date, five days after it was issued. Open ones that are older count as overdue at once, but a fee is only charged when somebody presses the button. Set your own number of days under **Building**.
@@ -150,7 +173,7 @@ Back up the database and start 2.6. Two things look different afterwards:
 ### Upgrading from 2.0
 
 1. Back up the database, and set both secrets in `.env`. The published ones are refused, and new ones sign everybody out.
-2. Start 2.6. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
+2. Start 2.7. It takes over the existing tables (Flyway) and adds rules. If records break them, for example two invoices for one month, the API stops with a list of them and has changed nothing.
 3. Damage beyond a deposit gets the invoice that 2.0 did not create. If the header still says that the ledger differs from the invoices, payments were lost in 2.0: compare with your bank statement.
 4. Open invoices of units with more than 8 letters and digits keep a code that transfers are not recognised by. Match those by hand.
 5. Tenants chose their unit themselves in 2.0, so their accounts are closed and have no lease after the upgrade. Let in those you know under **Account** and send each of them a new invitation code, which they enter after signing in.
@@ -173,10 +196,10 @@ Demo building **`Sunrise Residence Hung Yen`** (6 leases with Account `2200` sec
 | Layer | Scope | Command | Tests |
 |---|---|---|---|
 | **1: Unit** | Billing, electricity prices, VietQR, tokens, CSV, settings (JUnit 5, JaCoCo) | `make test-java` | 23 |
-| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form and changes, reset codes, manual match and undo, repayments, settlement, electricity breakdown (Vitest) | `make test-web` | 24 |
-| **3: Integration** | Access, separation of landlords on every endpoint, sessions, sign-in limit, reset codes, input, ledger rules of the database, late fees, undo, lease changes, electricity, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 82 |
+| **2: Component** | Sign-in, sessions, accounts, invitations, building, lease form and changes, reset codes, manual match and undo, repayments, settlement, electricity breakdown, SePay connection (Vitest) | `make test-web` | 25 |
+| **3: Integration** | Access, separation of landlords on every endpoint, sessions, sign-in limit, reset codes, input, ledger rules of the database, late fees, undo, lease changes, electricity, SePay, races, upgrade of earlier databases (Spring Boot + PostgreSQL 16) | `make test-java-all` | 91 |
 | **4: Stress** | 20 replays of one transfer, 12 partial payments at once | in `make test-java-all` | 2 |
-| **5: Browser** | Docker images + Chromium, from the demo tenant to an account that is closed and a forgotten password | `make up`, then `make test-e2e` | 7 journeys |
+| **5: Browser** | Docker images + Chromium, from the demo tenant to a forgotten password and a transfer in the format of SePay | `make up`, then `make test-e2e` | 8 journeys |
 
 CI runs all of them, and checks that the API refuses to start without secrets.
 
@@ -210,7 +233,9 @@ What belongs to another landlord answers `404`, like something that does not exi
 | `POST /v1/leases`, `POST /v1/leases/{id}/settle-deposit` | Landlord | Onboard lease + Security Deposit (`2200`) & move-out settlement |
 | `PUT /v1/leases/{id}` | Landlord | Change tenant, people, electricity quota, rent, deposit (books the difference) or meters of an active lease |
 | `POST /v1/leases/{id}/repay-credit` | Landlord | Book credit that was paid back (`DR 2100 / CR 1100`) |
-| `POST /v1/webhooks/bank` | HMAC-SHA256 | Bank transfers in the format above; `5xx` means send again |
+| `POST /v1/webhooks/sepay/{id}` | HMAC-SHA256 with the key of this connection | Bank transfers in the format of SePay |
+| `GET`, `POST`, `DELETE /v1/sepay-connection` | Landlord | The own SePay connection; a new URL and key, which end the ones before; the end of it |
+| `POST /v1/webhooks/bank` | HMAC-SHA256 | Bank transfers in a format of our own; `5xx` means send again |
 | `POST /v1/webhooks/simulate` | Accountant+ (demo mode only) | Books a transfer that no bank sent, with an audit record |
 | `GET /v1/webhooks/unmatched`, `POST /v1/webhooks/{id}/manual-match` | Accountant+ | Inspect & manually match missing-memo transfers (`DR 2190`) |
 | `POST /v1/webhooks/{id}/return` | Landlord | Take a waiting transfer that is not rent out of the ledger, with a reason (`DR 2190 / CR 1100`) |
