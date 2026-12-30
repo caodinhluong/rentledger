@@ -306,6 +306,17 @@ export interface BuildingOverview {
   matchSuggestions?: Record<string, MatchSuggestion[]>;
 }
 
+/** What was left of a transfer after its invoice paid another one of the same lease. */
+export interface SurplusItem {
+  transferId: string;
+  externalTxId: string;
+  matchedInvoiceId: string;
+  matchedReference: string;
+  paidInvoiceId: string;
+  paidReference: string;
+  amountVnd: number;
+}
+
 export interface ReconciliationResult {
   deduplicated: boolean;
   outcome: string;
@@ -314,6 +325,8 @@ export interface ReconciliationResult {
   invoiceStatus: string;
   appliedToInvoiceVnd: number;
   overpaymentCreditedVnd: number;
+  /** The part of that credit which has paid other open invoices of the lease already. */
+  surplusPaidVnd: number;
   remainingDueVnd: number;
 }
 
@@ -435,6 +448,8 @@ export const api = {
   }) => req<{ invoice: InvoiceItem }>('/v1/invoices', { method: 'POST', body: JSON.stringify(payload) }),
   applyCredit: (invoiceId: string) =>
     req<{ invoice: InvoiceItem }>(`/v1/invoices/${invoiceId}/apply-credit`, { method: 'POST' }),
+  releaseCredit: (invoiceId: string) =>
+    req<{ invoice: InvoiceItem }>(`/v1/invoices/${invoiceId}/release-credit`, { method: 'POST' }),
   applyLateFee: (invoiceId: string) =>
     req<{ invoice: InvoiceItem }>(`/v1/invoices/${invoiceId}/apply-late-fee`, { method: 'POST' }),
   voidInvoice: (invoiceId: string, reason: string) =>
@@ -457,7 +472,7 @@ export const api = {
     }),
   returnTransfer: (eventId: string, reason: string) =>
     req<{ event: BankWebhookItem }>(`/v1/webhooks/${eventId}/return`, { method: 'POST', body: JSON.stringify({ reason }) }),
-  transfersOfInvoice: (invoiceId: string) => req<{ events: BankWebhookItem[] }>(`/v1/invoices/${invoiceId}/transfers`),
+  transfersOfInvoice: (invoiceId: string) => req<{ events: BankWebhookItem[]; surplus: SurplusItem[] }>(`/v1/invoices/${invoiceId}/transfers`),
   undoMatch: (eventId: string, reason: string) =>
     req<{ event: BankWebhookItem }>(`/v1/webhooks/${eventId}/undo-match`, { method: 'POST', body: JSON.stringify({ reason }) }),
   manualMatchWebhook: (eventId: string, invoiceId: string) =>

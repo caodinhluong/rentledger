@@ -49,6 +49,7 @@ public class ReconciliationService {
         }
     }
 
+    /** What the invoice did not need is credited, and surplusPaidVnd of that has paid other open invoices of the lease. */
     public record ReconciliationResult(
             boolean deduplicated,
             String outcome,
@@ -58,6 +59,7 @@ public class ReconciliationService {
             String invoiceStatus,
             long appliedToInvoiceVnd,
             long overpaymentCreditedVnd,
+            long surplusPaidVnd,
             long remainingDueVnd
     ) {}
 
@@ -67,6 +69,8 @@ public class ReconciliationService {
     private final InvoiceRepository invoiceRepo;
     private final UnitLeaseRepository leaseRepo;
     private final BuildingRepository buildingRepo;
+    private final SurplusPaymentRepository surplusRepo;
+    private final TenantCredit tenantCredit;
     private final LeaseLocks locks;
     private final BankAccounts accounts;
     private final LedgerService ledgerService;
@@ -79,6 +83,8 @@ public class ReconciliationService {
             InvoiceRepository invoiceRepo,
             UnitLeaseRepository leaseRepo,
             BuildingRepository buildingRepo,
+            SurplusPaymentRepository surplusRepo,
+            TenantCredit tenantCredit,
             LeaseLocks locks,
             BankAccounts accounts,
             LedgerService ledgerService,
@@ -90,6 +96,8 @@ public class ReconciliationService {
         this.invoiceRepo = invoiceRepo;
         this.leaseRepo = leaseRepo;
         this.buildingRepo = buildingRepo;
+        this.surplusRepo = surplusRepo;
+        this.tenantCredit = tenantCredit;
         this.locks = locks;
         this.accounts = accounts;
         this.ledgerService = ledgerService;
@@ -143,6 +151,7 @@ public class ReconciliationService {
                     status,
                     prev.getMatchedInvoiceId() == null ? 0L : prev.getAmountVnd() - prev.getOverpaymentVnd(),
                     prev.getOverpaymentVnd(),
+                    surplusRepo.findByTransferId(prev.getId()).stream().mapToLong(SurplusPayment::getAmountVnd).sum(),
                     remaining
             );
         }
@@ -193,7 +202,7 @@ public class ReconciliationService {
             webhookRepo.save(event);
             return new ReconciliationResult(
                     false, "UNMATCHED", externalTxId, extractedRef.orElse(null),
-                    null, "UNMATCHED", 0L, 0L, 0L
+                    null, "UNMATCHED", 0L, 0L, 0L, 0L
             );
         }
 
@@ -256,12 +265,21 @@ public class ReconciliationService {
         LeaseLocks.Locked locked = locks.invoice(event.getMatchedInvoiceId());
         Invoice invoice = locked.invoice();
         UnitLease lease = locked.lease();
+        Building building = buildingRepo.findById(invoice.getBuildingId()).orElseThrow();
+        List<SurplusPayment> parts = surplusRepo.findByTransferId(event.getId());
         long credit = event.getOverpaymentVnd();
         long applied = event.getAmountVnd() - credit;
-        if (credit > lease.getCreditBalanceVnd()) {
-            throw new IllegalStateException(credit + " VND of this transfer became credit of " + lease.getUnitCode()
+        long stillCredit = credit - parts.stream().mapToLong(SurplusPayment::getAmountVnd).sum();
+        if (stillCredit > lease.getCreditBalanceVnd()) {
+            throw new IllegalStateException(stillCredit + " VND of this transfer became credit of " + lease.getUnitCode()
                     + ", and " + lease.getCreditBalanceVnd() + " VND of credit is left. The rest was used or paid back");
         }
+        for (SurplusPayment part : parts) {
+            Invoice other = invoiceRepo.findByIdForUpdate(part.getInvoiceId()).orElseThrow();
+            tenantCredit.takeBack(other, lease, building, part.getAmountVnd(),
+                    "Rest of bank transfer " + event.getExternalTxId() + " taken back from " + other.getReferenceCode());
+        }
+        surplusRepo.deleteAll(parts);
 
         JournalEntry je = new JournalEntry();
         je.setBuildingId(invoice.getBuildingId());
@@ -272,7 +290,7 @@ public class ReconciliationService {
                 + " (" + invoice.getUnitCode() + "): " + reason.trim());
         if (applied > 0L) {
             invoice.takeBackPayment(applied);
-            buildingRepo.findById(invoice.getBuildingId()).ifPresent(invoice::refreshQr);
+            invoice.refreshQr(building);
             invoiceRepo.save(invoice);
             je.addLine(LedgerService.ACC_AR, "Accounts Receivable", applied, 0L);
         }
@@ -299,6 +317,10 @@ public class ReconciliationService {
 
     public List<BankWebhookEvent> transfersOf(UUID invoiceId) {
         return webhookRepo.findByMatchedInvoiceIdOrderByReceivedAtDesc(invoiceId);
+    }
+
+    public List<SurplusPaymentRepository.Surplus> surplusOf(UUID invoiceId) {
+        return surplusRepo.findOfInvoice(invoiceId);
     }
 
     private BankWebhookEvent lock(UUID eventId) {
@@ -437,6 +459,7 @@ public class ReconciliationService {
         event.setManuallyMatchedBy(manualActorEmail);
         event.setMatchedAt(Instant.now());
         webhookRepo.save(event);
+        long surplusPaid = overpayment > 0L ? payOpenInvoices(event, lease, overpayment) : 0L;
 
         return new ReconciliationResult(
                 false,
@@ -447,7 +470,34 @@ public class ReconciliationService {
                 invoice.getStatus(),
                 appliedToInvoice,
                 overpayment,
+                surplusPaid,
                 newRemaining
         );
+    }
+
+    /**
+     * Mostly a tenant who used the code of last month again, or paid two months at once. What the text names first, then the oldest month.
+     * If it also names an open invoice of another tenant, the rest is probably for that one, and a person decides.
+     * Only this money: credit from before may be there because the landlord did not want to use it.
+     */
+    private long payOpenInvoices(BankWebhookEvent event, UnitLease lease, long surplus) {
+        Building building = buildingRepo.findById(lease.getBuildingId()).orElseThrow();
+        List<InvoiceRepository.Named> named = named(event.getRawMemo(), event.getOrganizationId());
+        boolean namesThisLease = named.stream().anyMatch(i -> i.getLeaseId().equals(lease.getId()));
+        if (namesThisLease && named.stream().anyMatch(i -> !i.getLeaseId().equals(lease.getId()) && !List.of("PAID", "VOIDED").contains(i.getStatus()))) {
+            return 0L;
+        }
+        List<UUID> namedIds = named.stream().map(InvoiceRepository.Named::getId).toList();
+        List<Invoice> openInvoices = locks.openInvoices(lease).stream().sorted(Comparator.comparing(i -> !namedIds.contains(i.getId()))).toList();
+        long left = surplus;
+        for (Invoice open : openInvoices) {
+            long part = Math.min(left, open.getAmountDueVnd());
+            if (part <= 0L) continue;
+            tenantCredit.pay(open, lease, building, part,
+                    "Rest of bank transfer " + event.getExternalTxId() + " (" + part + " VND) paid " + open.getReferenceCode());
+            surplusRepo.save(new SurplusPayment(event.getId(), open.getId(), part));
+            left -= part;
+        }
+        return surplus - left;
     }
 }

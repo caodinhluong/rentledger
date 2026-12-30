@@ -95,7 +95,7 @@ public class RentLedgerController {
         buildingRepo.count(); // fails without the database
         // The first accounts are created after the port is open. Until then nobody can sign in
         boolean ready = availability.getReadinessState() == ReadinessState.ACCEPTING_TRAFFIC;
-        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.8.0", "service", "rentledger-api", "demo", props.isDemo()));
+        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.9.0", "service", "rentledger-api", "demo", props.isDemo()));
     }
 
     @GetMapping("/v1/buildings")
@@ -221,6 +221,12 @@ public class RentLedgerController {
         return Map.of("invoice", billingService.applyTenantCredit(id, principal(request)));
     }
 
+    @PostMapping("/v1/invoices/{id}/release-credit")
+    @RequireRole("LANDLORD")
+    public Map<String, Object> releaseCredit(@PathVariable UUID id, HttpServletRequest request) {
+        return Map.of("invoice", billingService.releaseTenantCredit(id, principal(request)));
+    }
+
     @PostMapping("/v1/invoices/{id}/apply-late-fee")
     @RequireRole("ACCOUNTANT")
     public Map<String, Object> applyLateFee(@PathVariable UUID id, @Valid @RequestBody(required = false) LateFeeRequest req, HttpServletRequest request) {
@@ -315,7 +321,7 @@ public class RentLedgerController {
     @RequireRole("ACCOUNTANT")
     public Map<String, Object> transfersOfInvoice(@PathVariable UUID id, HttpServletRequest request) {
         guard.invoice(principal(request), id);
-        return Map.of("events", reconciliationService.transfersOf(id));
+        return Map.of("events", reconciliationService.transfersOf(id), "surplus", reconciliationService.surplusOf(id));
     }
 
     /**

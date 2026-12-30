@@ -10,6 +10,7 @@ import dev.rentledger.entity.JournalEntry;
 import dev.rentledger.entity.UnitLease;
 import dev.rentledger.repo.BuildingRepository;
 import dev.rentledger.repo.InvoiceRepository;
+import dev.rentledger.repo.SurplusPaymentRepository;
 import dev.rentledger.repo.UnitLeaseRepository;
 import dev.rentledger.security.AuthPrincipal;
 import dev.rentledger.security.AuthService;
@@ -39,6 +40,8 @@ public class BillingService {
     private final OrganizationGuard guard;
     private final ObjectMapper objectMapper;
     private final ElectricityTariffs tariffs;
+    private final TenantCredit tenantCredit;
+    private final SurplusPaymentRepository surplusRepo;
 
     public BillingService(
             BuildingRepository buildingRepo,
@@ -49,7 +52,9 @@ public class BillingService {
             AuthService authService,
             ObjectMapper objectMapper,
             OrganizationGuard guard,
-            ElectricityTariffs tariffs
+            ElectricityTariffs tariffs,
+            TenantCredit tenantCredit,
+            SurplusPaymentRepository surplusRepo
     ) {
         this.buildingRepo = buildingRepo;
         this.leaseRepo = leaseRepo;
@@ -60,6 +65,8 @@ public class BillingService {
         this.guard = guard;
         this.objectMapper = objectMapper;
         this.tariffs = tariffs;
+        this.tenantCredit = tenantCredit;
+        this.surplusRepo = surplusRepo;
     }
 
     public static final String PERIOD = "20\\d{2}-(0[1-9]|1[0-2])";
@@ -269,31 +276,32 @@ public class BillingService {
         return updated;
     }
 
+    /** The way out when credit paid an invoice that is wrong: only an invoice without payments can be voided. */
+    @Transactional
+    public Invoice releaseTenantCredit(UUID invoiceId, AuthPrincipal actor) {
+        guard.invoice(actor, invoiceId);
+        LeaseLocks.Locked locked = locks.invoice(invoiceId);
+        Invoice inv = locked.invoice();
+        long credit = inv.getCreditAppliedVnd();
+        if (credit == 0L) {
+            throw new IllegalStateException("No credit has paid invoice " + inv.getReferenceCode());
+        }
+        Building building = buildingRepo.findById(inv.getBuildingId()).orElseThrow();
+        surplusRepo.deleteAll(surplusRepo.findByInvoiceId(invoiceId));
+        Invoice updated = tenantCredit.takeBack(inv, locked.lease(), building, credit,
+                "Credit (" + credit + " VND) taken back from " + inv.getReferenceCode() + " by " + actor.email());
+        authService.recordAudit(actor, "invoice.credit_released", "invoice", inv.getReferenceCode(),
+                "Took back " + credit + " VND; remaining due=" + updated.getAmountDueVnd());
+        return updated;
+    }
+
     private Invoice applyCreditInternal(Invoice inv, UnitLease lease, Building building, AuthPrincipal actor) {
         long due = inv.getAmountDueVnd();
         long apply = Math.min(due, lease.getCreditBalanceVnd());
         if (apply <= 0L) return inv;
 
-        lease.setCreditBalanceVnd(lease.getCreditBalanceVnd() - apply);
-        leaseRepo.save(lease);
-
-        inv.setCreditAppliedVnd(inv.getCreditAppliedVnd() + apply);
-        inv.addPayment(apply);
-        inv.refreshQr(building);
-        Invoice saved = invoiceRepo.save(inv);
-
-        // Balanced Double-Entry Offset: DEBIT 2100 Tenant Credit Liability / CREDIT 1200 Accounts Receivable
-        JournalEntry je = new JournalEntry();
-        je.setBuildingId(inv.getBuildingId());
-        je.setInvoiceId(inv.getId());
-        je.setEventType("CREDIT_APPLIED");
-        je.setExternalRef(inv.getReferenceCode() + "-CR");
-        je.setDescription("Applied Account 2100 advance credit (" + apply + " VND) to " + inv.getReferenceCode() + " by " + actor.email());
-        je.addLine(LedgerService.ACC_TENANT_CREDIT, "Tenant Advance Credit Liability", apply, 0L);
-        je.addLine(LedgerService.ACC_AR, "Accounts Receivable", 0L, apply);
-        ledgerService.postBalanced(je);
-
-        return saved;
+        return tenantCredit.pay(inv, lease, building, apply,
+                "Applied Account 2100 advance credit (" + apply + " VND) to " + inv.getReferenceCode() + " by " + actor.email());
     }
 
     /**

@@ -273,4 +273,19 @@
 - **Everything else only suggests.** `MatchSuggestions` compares waiting transfers with the open invoices of the landlord by code with a wrong or missing end, phone, name, room and amount. ADR-04 stays: nothing is chosen in advance and a person confirms, because names and amounts are not unique. A code with a wrong end first says which tenant, over paid invoices as well, because the code of unit P3 can look like the beginning of one of unit P302.
 - It shows the invoices with the most signs, and none if more than three are equally good. In a house where all rents are the same, the amount alone says nothing.
 
-**Limits:** The texts in the tests are made up after known forms, not taken from real transfers. A transfer pays one invoice. Only the first 2,000 characters are read. Suggestions are computed whenever the page loads: about 200 waiting transfers against 400 open invoices took 0.15 seconds, and 1.7 seconds with 200 more that were made to be slow.
+**Limits:** The texts in the tests are made up after known forms, not taken from real transfers. Only the first 2,000 characters are read. Suggestions are computed whenever the page loads: about 200 waiting transfers against 400 open invoices took 0.15 seconds, and 1.7 seconds with 200 more that were made to be slow.
+
+---
+
+## ADR-22: What Is Left of a Transfer Pays the Next Debt of the Same Tenant
+
+**Context:** A tenant used the QR code of last month again, or paid two months with one transfer. The rest became credit, the other invoice stayed open, became overdue and could get a late fee, although the money was there.
+
+**Decision:**
+- The rest pays other open invoices **of the same lease**, in the transaction of the transfer: those that its text names, then the oldest month. What is still left is credit, as before.
+- If the text also names an open invoice of another lease, the rest stays credit. Somebody paid for two rooms, and a person decides. After a manual match against the text, the text no longer counts.
+- **Only the money of this transfer.** Older credit may be there because the landlord issued an invoice without using it.
+- In the ledger the whole rest goes to `2100` first, and each part from there to the invoice (`DR 2100 / CR 1200`), like credit that somebody applies. `surplus_payments` remembers the parts, so that an undo (ADR-15) takes all of them back.
+- A landlord can take credit back from an invoice. Otherwise a wrong invoice that was paid by itself could not be voided any more, once the rest of the credit was used. This also helps with credit that was applied when the invoice was issued.
+
+**Limits:** One transfer cannot be split over two tenants. After credit was paid back in cash, the match it came from cannot be undone.

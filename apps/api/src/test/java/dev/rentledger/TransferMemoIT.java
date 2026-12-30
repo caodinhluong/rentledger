@@ -121,8 +121,8 @@ class TransferMemoIT extends ApiTestSupport {
         assertThat(pay(mine, 1_000, january.reference + " " + february.reference).get("invoiceId").asText()).isEqualTo(february.id);
         Bill first = bill(mine, "P1");
         assertThat(pay(mine, 1_000, first.reference + " " + february.reference).get("invoiceId").asText()).isEqualTo(first.id);
-        // Nothing else is named: the money is credit of the tenant, as before
-        assertThat(pay(mine, 1_000, january.reference).get("overpaymentCreditedVnd").asLong()).isEqualTo(1_000);
+        // Only the paid one is named: the rest of the tenant's debt gets it
+        assertThat(pay(mine, 1_000, january.reference).get("surplusPaidVnd").asLong()).isEqualTo(1_000);
         assertLedgerAgrees(mine);
     }
 
