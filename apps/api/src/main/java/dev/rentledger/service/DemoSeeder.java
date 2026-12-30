@@ -139,7 +139,7 @@ public class DemoSeeder implements ApplicationRunner {
                 "FT202612UNMATCHED01",
                 "TCB",
                 1_200_000L,
-                "TCB EM KIET CHUYEN TIEN PHONG THANG 12",
+                "TCB EM KIET CHUYEN TIEN PHONG 202 THANG 12",
                 null
         ));
     }

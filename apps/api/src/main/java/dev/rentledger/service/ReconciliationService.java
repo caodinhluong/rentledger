@@ -1,5 +1,6 @@
 package dev.rentledger.service;
 
+import dev.rentledger.domain.TransferMemo;
 import dev.rentledger.domain.VietQrGenerator;
 import dev.rentledger.entity.*;
 import dev.rentledger.repo.*;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -145,15 +147,24 @@ public class ReconciliationService {
             );
         }
 
-        // 2. Extract canonical RL... reference from messy bank transfer description
-        Optional<String> extractedRef = VietQrGenerator.extractReferenceCode(payload.memo());
+        // 2. Find the invoices whose code is in the text of the bank
         String account = payload.account();
         UUID receiver = (reporter == null ? receiverOf(account) : accounts.receiverAt(account).filter(reporter::equals)).orElse(null);
-        Optional<UUID> named = extractedRef.flatMap(invoiceRepo::findIdByReferenceCode);
-        UUID creditor = named.flatMap(guard::ownerOfInvoice).orElse(null);
+        // If the operator sends no account, nobody can tell whose it is, and the code decides
+        boolean mayPay = receiver != null || reporter == null && account == null;
+        UUID within = receiver != null ? receiver : reporter;
+        List<InvoiceRepository.Named> all = named(payload.memo(), within);
+        if (mayPay && all.size() > 1) {
+            // Another transfer may be paying one of them right now, so choose when nobody can change them
+            all.stream().map(InvoiceRepository.Named::getLeaseId).distinct().sorted().forEach(locks::lease);
+            all = named(payload.memo(), within);
+        }
+        Optional<InvoiceRepository.Named> named = all.stream().findFirst();
+        UUID creditor = named.map(InvoiceRepository.Named::getOrganizationId).orElse(null);
+        Optional<String> extractedRef = named.map(InvoiceRepository.Named::getReferenceCode).or(() -> VietQrGenerator.extractReferenceCode(payload.memo()));
         Optional<LeaseLocks.Locked> locked = named
-                .filter(id -> mayPay(creditor, receiver, reporter == null && account == null))
-                .map(locks::invoice)
+                .filter(i -> mayPay)
+                .map(i -> locks.invoice(i.getId()))
                 .filter(l -> !"VOIDED".equals(l.invoice().getStatus()));
 
         BankWebhookEvent event = new BankWebhookEvent();
@@ -276,7 +287,8 @@ public class ReconciliationService {
         event.setOutcome("UNMATCHED");
         event.setMatchedInvoiceId(null);
         event.setBuildingId(invoice.getBuildingId());
-        event.setExtractedRefCode(VietQrGenerator.extractReferenceCode(event.getRawMemo()).orElse(null));
+        event.setExtractedRefCode(named(event.getRawMemo(), event.getOrganizationId()).stream().findFirst().map(InvoiceRepository.Named::getReferenceCode)
+                .or(() -> VietQrGenerator.extractReferenceCode(event.getRawMemo())).orElse(null));
         event.setOverpaymentVnd(0L);
         event.setManuallyMatchedBy(null);
         event.setMatchedAt(null);
@@ -308,11 +320,20 @@ public class ReconciliationService {
     }
 
     /**
-     * Otherwise a tenant could send the rent to an account of their own that is registered here, with the code of an invoice
-     * of another landlord, and that invoice would be paid. If the operator sends no account, nobody can tell, and the code decides.
+     * The invoices whose code is in the text, the best one first: one that still asks for money, then the first in the text.
+     * If it is known whose transfer it is, only theirs. Otherwise a tenant could send the rent to an account of their own that is
+     * registered here, with the code of another landlord, and that invoice would be paid. And a landlord could try out codes.
      */
-    private static boolean mayPay(UUID creditor, UUID receiver, boolean codeDecides) {
-        return receiver == null ? codeDecides : receiver.equals(creditor);
+    private List<InvoiceRepository.Named> named(String memo, UUID within) {
+        List<String> codes = new TransferMemo(memo).codes();
+        if (codes.isEmpty()) return List.of();
+        List<InvoiceRepository.Named> found = invoiceRepo.findNamed(codes).stream()
+                .filter(i -> within == null || within.equals(i.getOrganizationId())).toList();
+        // The code of unit P3 can be the beginning of one of unit P302
+        return found.stream().filter(i -> found.stream().noneMatch(longer -> longer != i && longer.getReferenceCode().startsWith(i.getReferenceCode())))
+                .sorted(Comparator
+                        .comparing((InvoiceRepository.Named i) -> switch (i.getStatus()) { case "VOIDED" -> 2; case "PAID" -> 1; default -> 0; })
+                        .thenComparing(i -> codes.indexOf(i.getReferenceCode()))).toList();
     }
 
     /** Without a known account it is the first building. Matching the transfer moves the money if that was wrong. */

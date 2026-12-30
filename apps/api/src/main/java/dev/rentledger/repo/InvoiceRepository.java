@@ -25,8 +25,19 @@ public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
     @Query("SELECT i.leaseId FROM Invoice i WHERE i.id = :id")
     Optional<UUID> findLeaseId(@Param("id") UUID id);
 
-    @Query("SELECT i.id FROM Invoice i WHERE i.referenceCode = :refCode")
-    Optional<UUID> findIdByReferenceCode(@Param("refCode") String refCode);
+    /** Not the invoice itself: JPA would hand out this copy again after the lock. */
+    interface Named {
+        UUID getId();
+        String getReferenceCode();
+        String getStatus();
+        UUID getLeaseId();
+        UUID getOrganizationId();
+    }
+
+    @Query("""
+            SELECT i.id AS id, i.referenceCode AS referenceCode, i.status AS status, i.leaseId AS leaseId, b.organizationId AS organizationId
+            FROM Invoice i JOIN Building b ON b.id = i.buildingId WHERE i.referenceCode IN :codes""")
+    List<Named> findNamed(@Param("codes") List<String> codes);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT i FROM Invoice i WHERE i.id = :id")

@@ -685,6 +685,7 @@ async function submitNewInvoice() {
           <ReconciliationQueue
             :unmatched="store.overview.unmatchedWebhooks"
             :invoices="store.overview.invoices"
+            :suggestions="store.overview.matchSuggestions"
             :user-role="store.user.role"
             @matched="store.refreshOverview()"
           />

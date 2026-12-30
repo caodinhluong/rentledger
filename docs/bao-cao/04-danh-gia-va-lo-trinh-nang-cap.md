@@ -1,6 +1,6 @@
 # 04 — Đánh giá và lộ trình nâng cấp RentLedger
 
-> **Trạng thái 2026-12-30:** đã xong N1-01 đến N1-07, BUG-08, 14, 15 và phần CSV của N1-09. SEC-01, 02, 04 và BUG-01, 02, 03, 09 đã được xác nhận bằng cách chạy bản cũ. Đợt 2 xong thêm N1-10 và BUG-06, 07, 10. Đợt 3 xong N2-10, SEC-06, 07, 08, BUG-17 và phần giới hạn đăng nhập của N2-09. Đợt 4 thêm đặt lại mật khẩu và sửa hợp đồng, hai việc không có trong lộ trình ban đầu. Đợt 5 xong N2-01 (SEC-03). Đợt 6 xong N2-02 và BUG-13. Đợt 7 xong N2-03 với SePay, trừ việc lưu thời điểm giao dịch và chạy thử bằng tài khoản thật. Kết quả: báo cáo [05](05-ket-qua-nang-cap-dot-1.md) đến [11](11-ket-qua-nang-cap-dot-7.md). Nội dung dưới đây giữ nguyên như lúc phân tích.
+> **Trạng thái 2026-12-30:** đã xong N1-01 đến N1-07, BUG-08, 14, 15 và phần CSV của N1-09. SEC-01, 02, 04 và BUG-01, 02, 03, 09 đã được xác nhận bằng cách chạy bản cũ. Đợt 2 xong thêm N1-10 và BUG-06, 07, 10. Đợt 3 xong N2-10, SEC-06, 07, 08, BUG-17 và phần giới hạn đăng nhập của N2-09. Đợt 4 thêm đặt lại mật khẩu và sửa hợp đồng, hai việc không có trong lộ trình ban đầu. Đợt 5 xong N2-01 (SEC-03). Đợt 6 xong N2-02 và BUG-13. Đợt 7 xong N2-03 với SePay, trừ việc lưu thời điểm giao dịch và chạy thử bằng tài khoản thật. Đợt 8 xong N2-04 và BUG-05, giữ nguyên dạng mã (lý do ở ADR-21). Kết quả: báo cáo [05](05-ket-qua-nang-cap-dot-1.md) đến [12](12-ket-qua-nang-cap-dot-8.md). Nội dung dưới đây giữ nguyên như lúc phân tích.
 
 > Phân tích tại commit `c998e21`, ngày 2026-12-26. Tiền tố `apps/api/src/main/java/dev/rentledger/` được viết tắt là `…/`.
 >
