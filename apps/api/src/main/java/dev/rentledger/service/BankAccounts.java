@@ -43,6 +43,10 @@ public class BankAccounts {
         return ownerOf(accountNo);
     }
 
+    public boolean belongsTo(String accountNo, UUID organizationId) {
+        return ownerOf(accountNo).filter(organizationId::equals).isPresent();
+    }
+
     private void lock(String kind, String accountNo) {
         jdbc.sql("SELECT " + kind + "(hashtext('account:' || upper(?)))").param(accountNo).query((rs, n) -> n).list();
     }

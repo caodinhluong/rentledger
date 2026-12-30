@@ -15,7 +15,7 @@ import java.util.UUID;
 public class OrganizationGuard {
 
     public static class NotFoundException extends IllegalArgumentException {
-        NotFoundException(String what) {
+        public NotFoundException(String what) {
             super(what + " not found");
         }
     }

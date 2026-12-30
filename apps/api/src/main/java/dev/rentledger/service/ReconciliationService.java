@@ -96,8 +96,19 @@ public class ReconciliationService {
         this.entityManager = entityManager;
     }
 
+    /** From the operator, who speaks for every account on this server. */
     @Transactional
     public ReconciliationResult reconcileBankTransfer(BankWebhookPayload payload) {
+        return reconcile(payload, null);
+    }
+
+    /** From a landlord, who may claim anything but only speaks for themselves. It stays with them, whatever account it names. */
+    @Transactional
+    public ReconciliationResult reconcileReportedTransfer(BankWebhookPayload payload, UUID landlord) {
+        return reconcile(payload, landlord);
+    }
+
+    private ReconciliationResult reconcile(BankWebhookPayload payload, UUID reporter) {
         String externalTxId = payload.externalTxId().trim();
 
         // Serialize concurrent webhook replays sharing the same externalTxId cleanly at PostgreSQL level
@@ -137,11 +148,11 @@ public class ReconciliationService {
         // 2. Extract canonical RL... reference from messy bank transfer description
         Optional<String> extractedRef = VietQrGenerator.extractReferenceCode(payload.memo());
         String account = payload.account();
-        UUID receiver = receiverOf(account).orElse(null);
+        UUID receiver = (reporter == null ? receiverOf(account) : accounts.receiverAt(account).filter(reporter::equals)).orElse(null);
         Optional<UUID> named = extractedRef.flatMap(invoiceRepo::findIdByReferenceCode);
         UUID creditor = named.flatMap(guard::ownerOfInvoice).orElse(null);
         Optional<LeaseLocks.Locked> locked = named
-                .filter(id -> mayPay(creditor, receiver, account))
+                .filter(id -> mayPay(creditor, receiver, reporter == null && account == null))
                 .map(locks::invoice)
                 .filter(l -> !"VOIDED".equals(l.invoice().getStatus()));
 
@@ -157,7 +168,7 @@ public class ReconciliationService {
             event.setOutcome("UNMATCHED");
             event.setOverpaymentVnd(0L);
             // To an unknown account, but with a code: its landlord decides. It is in no ledger until then
-            event.setOrganizationId(receiver != null ? receiver : creditor);
+            event.setOrganizationId(receiver != null ? receiver : reporter != null ? reporter : creditor);
             if (event.getOrganizationId() == null) {
                 log.warn("Transfer {} names no invoice and no account that a landlord here has. Nobody sees it until it is assigned", externalTxId);
             }
@@ -298,10 +309,10 @@ public class ReconciliationService {
 
     /**
      * Otherwise a tenant could send the rent to an account of their own that is registered here, with the code of an invoice
-     * of another landlord, and that invoice would be paid. Without an account in the message nobody can tell, and the code decides.
+     * of another landlord, and that invoice would be paid. If the operator sends no account, nobody can tell, and the code decides.
      */
-    private static boolean mayPay(UUID creditor, UUID receiver, String account) {
-        return receiver == null ? account == null : receiver.equals(creditor);
+    private static boolean mayPay(UUID creditor, UUID receiver, boolean codeDecides) {
+        return receiver == null ? codeDecides : receiver.equals(creditor);
     }
 
     /** Without a known account it is the first building. Matching the transfer moves the money if that was wrong. */

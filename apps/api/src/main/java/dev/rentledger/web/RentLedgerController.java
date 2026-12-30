@@ -1,7 +1,5 @@
 package dev.rentledger.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import dev.rentledger.config.RentLedgerProperties;
 import dev.rentledger.domain.CsvExportEngine;
 import dev.rentledger.domain.VietQrGenerator;
@@ -16,9 +14,9 @@ import dev.rentledger.service.BuildingService;
 import dev.rentledger.service.LeaseService;
 import dev.rentledger.service.LedgerService;
 import dev.rentledger.service.ReconciliationService;
+import dev.rentledger.service.WebhookBody;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import jakarta.validation.Validator;
 import jakarta.validation.constraints.*;
 import org.springframework.boot.availability.ApplicationAvailability;
 import org.springframework.boot.availability.ReadinessState;
@@ -29,7 +27,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
 @RestController
 public class RentLedgerController {
@@ -49,9 +46,8 @@ public class RentLedgerController {
     private final LeaseService leaseService;
     private final LedgerService ledgerService;
     private final ReconciliationService reconciliationService;
-    private final ObjectMapper objectMapper;
     private final BuildingService buildingService;
-    private final Validator validator;
+    private final WebhookBody webhookBody;
     private final RentLedgerProperties props;
     private final ApplicationAvailability availability;
     private final OrganizationGuard guard;
@@ -65,9 +61,8 @@ public class RentLedgerController {
             LeaseService leaseService,
             LedgerService ledgerService,
             ReconciliationService reconciliationService,
-            ObjectMapper objectMapper,
             BuildingService buildingService,
-            Validator validator,
+            WebhookBody webhookBody,
             RentLedgerProperties props,
             ApplicationAvailability availability,
             OrganizationGuard guard
@@ -80,9 +75,8 @@ public class RentLedgerController {
         this.leaseService = leaseService;
         this.ledgerService = ledgerService;
         this.reconciliationService = reconciliationService;
-        this.objectMapper = objectMapper;
         this.buildingService = buildingService;
-        this.validator = validator;
+        this.webhookBody = webhookBody;
         this.props = props;
         this.availability = availability;
         this.guard = guard;
@@ -97,7 +91,7 @@ public class RentLedgerController {
         buildingRepo.count(); // fails without the database
         // The first accounts are created after the port is open. Until then nobody can sign in
         boolean ready = availability.getReadinessState() == ReadinessState.ACCEPTING_TRAFFIC;
-        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.6.0", "service", "rentledger-api", "demo", props.isDemo()));
+        return ResponseEntity.status(ready ? 200 : 503).body(Map.of("status", ready ? "ok" : "starting", "version", "2.7.0", "service", "rentledger-api", "demo", props.isDemo()));
     }
 
     @GetMapping("/v1/buildings")
@@ -330,18 +324,6 @@ public class RentLedgerController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of("error", "Invalid HMAC-SHA256 webhook signature"));
         }
-        ReconciliationService.BankWebhookPayload payload;
-        try {
-            payload = objectMapper.readValue(rawBody, ReconciliationService.BankWebhookPayload.class);
-        } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("The body is not a bank transfer in JSON");
-        }
-        if (payload == null) throw new IllegalArgumentException("The body is empty");
-        String problems = validator.validate(payload).stream()
-                .map(v -> v.getPropertyPath() + " " + v.getMessage())
-                .sorted()
-                .collect(Collectors.joining("; "));
-        if (!problems.isEmpty()) throw new IllegalArgumentException(problems);
-        return ResponseEntity.ok(reconciliationService.reconcileBankTransfer(payload));
+        return ResponseEntity.ok(reconciliationService.reconcileBankTransfer(webhookBody.read(rawBody, ReconciliationService.BankWebhookPayload.class)));
     }
 }

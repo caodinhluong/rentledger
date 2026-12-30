@@ -106,10 +106,12 @@ class WithoutDemoIT extends ApiTestSupport {
             String token = register(stranger, password, invite(owner, "ACCOUNTANT", null)).body().get("accessToken").asText();
             String open = invite(owner, "ACCOUNTANT", null);
             jdbc.update("UPDATE app_users SET organization_id = ? WHERE email = ?", oldest, DEMO);
+            assertThat(post("/v1/sepay-connection", owner, null).status()).isEqualTo(201);
 
             auth.createLandlord(next, password);
             assertThat(jdbc.queryForObject(organization, UUID.class, next)).isNotEqualTo(oldest);
             assertThat(get("/v1/auth/me", token).status()).as("somebody else came").isEqualTo(200);
+            assertThat(get("/v1/sepay-connection", owner).body().get("connection").isNull()).isFalse();
 
             leave();
             jdbc.update("UPDATE app_users SET closed_at = now() WHERE email = ?", next);
@@ -119,6 +121,7 @@ class WithoutDemoIT extends ApiTestSupport {
             assertThat(signIn(stranger, password).status()).isEqualTo(401);
             assertThat(register(unique("s").toLowerCase() + "@example.test", password, open).status()).as("an invitation of the demo").isEqualTo(400);
             String landlord = signIn(later, password).body().get("accessToken").asText();
+            assertThat(get("/v1/sepay-connection", landlord).body().get("connection").isNull()).as("a key of the demo").isTrue();
             assertThat(get("/v1/audit-logs", landlord).body().get("logs").findValuesAsText("resourceId")).contains(stranger);
         } finally {
             jdbc.update("UPDATE app_users SET closed_at = now() WHERE email IN (?, ?)", next, later);

@@ -147,6 +147,9 @@ public class AuthService {
                 recordAudit(system, "account.closed", "user", u.getEmail(), "Open since the demo");
             });
             jdbc.sql("UPDATE invitations SET expires_at = now() WHERE organization_id = ? AND used_at IS NULL AND expires_at > now()").param(oldest.get()).update();
+            // Its key signs transfers, and anybody could have made it and kept it
+            jdbc.sql("DELETE FROM sepay_connections WHERE organization_id = ? RETURNING id").param(oldest.get()).query(UUID.class).optional()
+                    .ifPresent(id -> recordAudit(system, "sepay.disconnected", "sepay_connection", id.toString(), "Open since the demo"));
         }
         return oldest.get();
     }

@@ -197,6 +197,17 @@ export type LeaseChange = Pick<
   'tenantName' | 'tenantPhone' | 'occupants' | 'electricityQuota' | 'monthlyRentVnd' | 'securityDepositVnd' | 'lastElecMeter' | 'lastWaterMeter'
 > & { version: number; reason: string };
 
+export interface SepayConnection {
+  id: string;
+  createdAt: string;
+  lastMessageAt: string | null;
+}
+
+export interface SepayKey {
+  id: string;
+  secretKey: string;
+}
+
 export interface ResetCode {
   code: string;
   email: string;
@@ -388,6 +399,9 @@ export const api = {
     req<{ user: AuthUser }>('/v1/auth/redeem', { method: 'POST', body: JSON.stringify({ inviteCode }) }),
   invite: (role: 'TENANT' | 'ACCOUNTANT', leaseId: string | null) =>
     req<Invitation>('/v1/invitations', { method: 'POST', body: JSON.stringify({ role, leaseId }) }),
+  sepayConnection: () => req<{ connection: SepayConnection | null }>('/v1/sepay-connection'),
+  connectSepay: () => req<SepayKey>('/v1/sepay-connection', { method: 'POST' }),
+  disconnectSepay: () => send('/v1/sepay-connection', { method: 'DELETE' }),
   health: () => req<{ demo: boolean }>('/health'),
   me: () => req<{ user: AuthUser }>('/v1/auth/me'),
   listAuditLogs: () => req<{ logs: AuditLogItem[] }>('/v1/audit-logs'),

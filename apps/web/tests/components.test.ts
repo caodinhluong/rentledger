@@ -8,6 +8,7 @@ import ElectricityBreakdown from '../src/components/ElectricityBreakdown.vue';
 import FirstSteps from '../src/components/FirstSteps.vue';
 import BuildingForm from '../src/components/BuildingForm.vue';
 import AccountPanel from '../src/components/AccountPanel.vue';
+import SepayConnection from '../src/components/SepayConnection.vue';
 import InvoiceTransfers from '../src/components/InvoiceTransfers.vue';
 import { useRentStore } from '../src/stores/rentStore';
 import { api, daysInMonth, tokenStore, type BankWebhookItem, type InvoiceItem, type LeaseItem } from '../src/api';
@@ -350,6 +351,46 @@ describe('Layer 2 — RentLedger v2 Vue 3 + Pinia Component Tests', () => {
     await wrapper.findAll('button').find((b) => b.text() === 'Yes, close it')!.trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-testid="reset-code"]').exists()).toBe(false);
+  });
+
+  it('connects SePay, shows the key once and asks before it ends', async () => {
+    let connection: { id: string; createdAt: string; lastMessageAt: string | null } | null = null;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method === 'DELETE') connection = null;
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (init?.method !== 'POST') return answer({ connection });
+      connection = { id: 'c-1', createdAt: '2027-01-04T00:00:00Z', lastMessageAt: null };
+      return answer({ id: 'c-1', secretKey: 'the-key' }, 201);
+    });
+    const wrapper = mount(SepayConnection);
+    await flushPromises();
+    const click = async (text: string) => {
+      await wrapper.findAll('button').find((b) => b.text() === text)!.trigger('click');
+      await flushPromises();
+    };
+    await click('Connect SePay');
+    expect(wrapper.text()).toContain('/v1/webhooks/sepay/c-1');
+    expect(wrapper.text()).toContain('No message from SePay yet');
+    expect(wrapper.get('[data-testid="sepay-key"]').text()).toContain('the-key');
+
+    const again = mount(SepayConnection);
+    await flushPromises();
+    expect(again.text()).toContain('/v1/webhooks/sepay/c-1');
+    expect(again.find('[data-testid="sepay-key"]').exists()).toBe(false);
+
+    connection = { ...connection!, lastMessageAt: '2027-01-05T00:00:00Z' };
+    await click('Check again');
+    expect(wrapper.text()).toContain('Last message from SePay');
+    connection = { ...connection, id: 'c-2' };
+    await click('Check again');
+    expect(wrapper.text(), 'a key of another tab').not.toContain('the-key');
+    connection = { ...connection, id: 'c-1' };
+    const calls = fetchMock.mock.calls.length;
+    await click('Disconnect');
+    expect(fetchMock.mock.calls.length).toBe(calls);
+    await click('Yes, disconnect');
+    expect(wrapper.text()).toContain('Connect SePay');
+    expect(wrapper.text()).not.toContain('the-key');
   });
 
   describe('a session', () => {

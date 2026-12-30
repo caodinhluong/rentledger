@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 
@@ -44,7 +45,7 @@ async function run() {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
-    console.log('[E2E 1/7] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
+    console.log('[E2E 1/8] Tenant RBAC Unit Isolation (P302 only) -> Switch to Landlord Demo...');
     await page.goto(WEB_URL, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /Tenant Demo \(P302\)/i }).click();
     await page.getByTestId('tenant-isolation-badge').waitFor({ timeout: 15_000 });
@@ -66,7 +67,7 @@ async function run() {
     assert.ok(landlordInvoiceCount >= 6, `Landlord should see all seeded invoices, saw ${landlordInvoiceCount}`);
     console.log('  -> PASS: Tenant P302 isolation & Landlord RBAC verified.');
 
-    console.log('[E2E 2/7] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
+    console.log('[E2E 2/8] Issue EVN Bill -> Canvas VietQR -> 50% Partial -> Overpay (+300k Acc 2100) -> Replay Dedup...');
     await page.getByRole('button', { name: /Issue Monthly Bill/i }).click();
     const p101 = page.getByLabel('Apartment Lease').locator('option').filter({ hasText: 'P101' });
     await page.getByLabel('Apartment Lease').selectOption(await p101.getAttribute('value'));
@@ -102,7 +103,7 @@ async function run() {
     );
     console.log('  -> PASS: EVN Bill, Dynamic VietQR, Partial, Overpayment (Acc 2100), and Idempotent Replay verified.');
 
-    console.log('[E2E 3/7] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
+    console.log('[E2E 3/8] Unmatched Queue Manual Match -> Void Invoice Reversal -> Balanced Trial Balance & CSV Export...');
     await page.getByRole('button', { name: /Send Unmatched Transfer/i }).click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="last-recon-banner"]')?.textContent?.includes('outcome=UNMATCHED'),
@@ -190,7 +191,7 @@ async function run() {
 
     console.log('  -> PASS: Manual Match, Void Reversal JE, 8-Account Balanced Trial Balance & CSV verified!');
 
-    console.log('[E2E 4/7] New Lease -> Invitation Code -> New Tenant sees only that lease...');
+    console.log('[E2E 4/8] New Lease -> Invitation Code -> New Tenant sees only that lease...');
     const unit = `E${Date.now().toString().slice(-6)}`;
     await page.getByRole('button', { name: /Leases & Deposits/i }).click();
     const leaseForm = page.locator('form').filter({ hasText: 'Onboard New Apartment Lease' });
@@ -257,7 +258,7 @@ async function run() {
 
     console.log('  -> PASS: Invitation, the scope of a new tenant and the way to a next lease verified.');
 
-    console.log('[E2E 5/7] New bank account -> on every open invoice...');
+    console.log('[E2E 5/8] New bank account -> on every open invoice...');
     await page.getByRole('button', { name: 'Sign out' }).click();
     await page.getByRole('button', { name: /Landlord Demo/i }).click();
     const oldQr = await page.getByTestId('vietqr-img').getAttribute('src', { timeout: 15_000 });
@@ -287,7 +288,7 @@ async function run() {
     await save(before);
     console.log('  -> PASS: The new account is in every open QR code.');
 
-    console.log('[E2E 6/7] The landlord closes an account -> its open window is signed out...');
+    console.log('[E2E 6/8] The landlord closes an account -> its open window is signed out...');
     const theirs = await (await browser.newContext()).newPage();
     await theirs.goto(WEB_URL, { waitUntil: 'networkidle' });
     await theirs.locator('form input').nth(0).fill(`${unit.toLowerCase()}@example.test`);
@@ -311,7 +312,7 @@ async function run() {
     await theirs.getByTestId('sign-in-notice').filter({ hasText: 'session has ended' }).waitFor({ timeout: 10_000 });
     console.log('  -> PASS: A new password works, and a closed account is out at once.');
 
-    console.log('[E2E 7/7] Forgotten password -> the landlord makes a code -> a new password...');
+    console.log('[E2E 7/8] Forgotten password -> the landlord makes a code -> a new password...');
     await person.getByRole('button', { name: 'Let them in again' }).click();
     await person.getByRole('button', { name: 'Forgot the password' }).click();
     const resetCode = await page.getByTestId('reset-code').locator('strong').textContent({ timeout: 10_000 });
@@ -326,8 +327,43 @@ async function run() {
     await theirs.getByRole('button', { name: 'Sign out' }).waitFor({ timeout: 15_000 });
     console.log('  -> PASS: The code of the landlord leads to a new password.');
 
+    console.log('[E2E 8/8] The landlord connects SePay -> a transfer in its format pays an invoice...');
+    await page.getByRole('button', { name: 'Building', exact: true }).click();
+    const accountNumber = await page.getByLabel('Account that tenants pay to').inputValue();
+    await page.getByRole('button', { name: 'Connect SePay' }).click();
+    const key = await page.getByTestId('sepay-key').locator('dd').textContent({ timeout: 10_000 });
+    const hook = await page.getByTestId('sepay').locator('dd').first().textContent();
+    const openInvoice = () =>
+      page.evaluate(async (apiUrl) => {
+        const headers = { Authorization: `Bearer ${localStorage.getItem('rentledger_access_token')}` };
+        const { buildings } = (await (await fetch(`${apiUrl}/v1/buildings`, { headers })).json()) as { buildings: Array<{ id: string }> };
+        const res = await fetch(`${apiUrl}/v1/buildings/${buildings[0]!.id}/overview`, { headers });
+        const { invoices } = (await res.json()) as { invoices: Array<{ amountDueVnd: number; referenceCode: string }> };
+        return invoices.filter((i) => i.amountDueVnd > 0);
+      }, API_URL);
+    const target = (await openInvoice())[0]!;
+    const message = JSON.stringify({
+      id: Date.now(), gateway: 'Vietcombank', transactionDate: '2027-01-05 11:08:33', accountNumber, subAccount: '', code: null,
+      content: `${target.referenceCode} chuyen tien`, transferType: 'in', description: '', transferAmount: target.amountDueVnd, accumulated: 0, referenceCode: 'FT1',
+    });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const delivered = await fetch(hook!, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-SePay-Timestamp': timestamp,
+        'X-SePay-Signature': `sha256=${createHmac('sha256', key!).update(`${timestamp}.${message}`).digest('hex')}`,
+      },
+      body: message,
+    });
+    assert.equal(await delivered.text(), '{"success":true}');
+    await page.getByRole('button', { name: 'Check again' }).click();
+    await page.getByText('Last message from SePay').waitFor({ timeout: 10_000 });
+    assert.ok(!(await openInvoice()).some((i) => i.referenceCode === target.referenceCode), 'The invoice must be paid');
+    console.log('  -> PASS: SePay is connected, and its transfer paid the invoice.');
+
     await ctx.close();
-    console.log('\n[RENTLEDGER E2E ALL 7 REAL BROWSER JOURNEYS PASSED!]');
+    console.log('\n[RENTLEDGER E2E ALL 8 REAL BROWSER JOURNEYS PASSED!]');
   } finally {
     await browser.close();
   }

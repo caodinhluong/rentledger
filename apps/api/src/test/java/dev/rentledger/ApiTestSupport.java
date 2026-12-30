@@ -36,7 +36,7 @@ abstract class ApiTestSupport {
         return exchange(method, path, headers, body);
     }
 
-    private Reply exchange(HttpMethod method, String path, HttpHeaders headers, Object body) {
+    Reply exchange(HttpMethod method, String path, HttpHeaders headers, Object body) {
         try {
             ResponseEntity<String> res = rest.exchange(path, method, new HttpEntity<>(body, headers), String.class);
             String text = res.getBody();
